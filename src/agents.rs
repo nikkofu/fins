@@ -224,7 +224,9 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
         .collect();
     let up = gains.iter().filter(|g| **g > 0.).count();
     let count = gains.len();
-    let turnover: f64 = q.iter().filter_map(|x| x["turnover"].as_f64()).sum();
+    let n_quotes = q.len();
+    let amounts: Vec<f64> = q.iter().filter_map(|x| x["turnover"].as_f64()).collect();
+    let turnover: f64 = amounts.iter().sum();
     let n = rows(&plan["plans"]).len();
     let close = plan["confirmed"] == true;
     let tracking = fs::read_to_string(format!("state/{}-tracking.json", date(now())))
@@ -283,8 +285,16 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
         ),
         (
             "capital",
-            format!("自选成交额合计 {turnover:.0}，无法推断资金净流入"),
-            turnover > 0.,
+            if amounts.is_empty() {
+                "成交额缺失。主力资金未开放外部接入".into()
+            } else {
+                format!(
+                    "自选成交额 {turnover:.0} 元，覆盖 {}/{}。主力资金仅限端内，净流入未知",
+                    amounts.len(),
+                    n_quotes
+                )
+            },
+            amounts.len() == n_quotes && turnover > 0.,
         ),
         (
             "strategy",

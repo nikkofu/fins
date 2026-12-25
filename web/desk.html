@@ -71,7 +71,7 @@ function showAgents(a){
  add(el,'p',x.note||'暂无数据');
  if(x.provider!=='rust')add(el,'small',(x.model||'默认模型')+' · '+(x.thinking||'默认推理')+' · TTL '+x.ttl+'s · 超时 '+x.timeout+'s');
  if(x.last){add(el,'p',x.last.answer);
- const u=x.last.usage;add(el,'p',u?'输入 '+u.input+' · 缓存读取 '+u.cached+' · 输出 '+u.output+' · 合计 '+u.total:'Token 未知');
+ const u=x.last.usage;add(el,'p',u?'输入 '+u.input+' · 缓存读取 '+(u.cached??'未知')+' · 输出 '+u.output+' · 合计 '+u.total:'Token 未知');
  add(el,'small',time(x.last.at*1000)+' · '+x.last.ms+'ms · 当时依据 '+x.last.input)}
  });
 }

@@ -4,6 +4,8 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
     let mut answer = String::new();
     let mut totals = [0_u64; 4];
     let mut known = false;
+    let mut complete = true;
+    let mut cache_known = true;
     let events: Vec<V> = if provider == "agy" {
         vec![serde_json::from_str(raw)?]
     } else {
@@ -56,16 +58,19 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
         };
         if let (Some(i), Some(o)) = (input.as_u64(), output.as_u64()) {
             known = true;
+            cache_known &= cache.is_u64();
             totals[0] += i;
             totals[1] += o;
             totals[2] += cache.as_u64().unwrap_or(0);
             totals[3] += total.unwrap_or(i + o);
+        } else {
+            complete = false;
         }
     }
     Ok((
         answer,
-        if known {
-            json!({"input":totals[0],"output":totals[1],"cached":totals[2],"total":totals[3]})
+        if known && complete {
+            json!({"input":totals[0],"output":totals[1],"cached":cache_known.then_some(totals[2]),"total":totals[3]})
         } else {
             V::Null
         },
@@ -83,4 +88,21 @@ fn receipts() {
     assert!(u.is_null());
     let (_,u)=parse("opencode",r#"{"type":"step_finish","part":{"tokens":{"input":3,"output":1,"reasoning":2,"cache":{"read":4}}}}"#).unwrap();
     assert_eq!(u["total"], 10);
+}
+
+#[test]
+fn incomplete_receipt() {
+    let (_, u) = parse(
+        "codex",
+        r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":1}}"#,
+    )
+    .unwrap();
+    assert!(u["cached"].is_null());
+    let (_, u) = parse(
+        "opencode",
+        r#"{"type":"step_finish","part":{"tokens":{"input":1,"output":2}}}
+{"type":"step_finish","part":{}}"#,
+    )
+    .unwrap();
+    assert!(u.is_null());
 }
