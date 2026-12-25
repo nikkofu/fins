@@ -236,7 +236,47 @@ pub fn snapshot(c: &Config) -> V {
             groups.push(item)
         }
     }
+    if let Ok(raw) = read("state/supplement-flow-status.json")
+        && let Ok(info) = serde_json::from_slice::<V>(&raw)
+    {
+        let msg = refresh_message(&info);
+        let mut found = false;
+        for group in groups.iter_mut().filter(|g| g["kind"] == "补充来源") {
+            group["refresh"] = json!(msg);
+            group["checked"] = info["checked"].clone();
+            found = true
+        }
+        if !found && !rows(&info["issues"]).is_empty() {
+            groups.push(json!({"kind":"补充来源","error":msg}));
+        }
+    }
     json!(groups)
+}
+fn refresh_message(info: &V) -> &'static str {
+    let issues = rows(&info["issues"]);
+    if issues
+        .iter()
+        .any(|v| matches!(v.as_str(), Some("Push2RateLimitError" | "cooldown")))
+    {
+        if info["result"].is_null() {
+            "资金来源限流 · 暂无新数据"
+        } else {
+            "资金来源限流 · 部分更新"
+        }
+    } else if !issues.is_empty() {
+        if info["result"].is_null() {
+            "未能刷新 · 仅供回看"
+        } else {
+            "存在缺失 · 部分更新"
+        }
+    } else if info["result"]["day"].is_string()
+        && info["close_verified"] == true
+        && info["result"]["day"] != info["latest_allowed"]
+    {
+        "未取得当日日级结果"
+    } else {
+        "日级快照"
+    }
 }
 pub fn cli(c: &Config) -> Result<()> {
     let args = env::args().skip(2).collect::<Vec<_>>();

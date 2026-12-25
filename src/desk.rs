@@ -117,7 +117,17 @@ pub fn supplement(data: &mut V, c: &Config) {
             "日线缺失"
         }
         .to_string();
-        if use_backup(primary, alt, now()) {
+        let now = now();
+        let verified = data["plan"]["confirmed"] == true
+            && data["plan"]["day"] == date(now)
+            && extra["checked"]
+                .as_str()
+                .and_then(|x| x.parse::<Time>().ok())
+                .is_some_and(|x| {
+                    let local = x.with_timezone(now.offset());
+                    date(local) == date(now) && local.hour() >= 15 && local <= now
+                });
+        if use_backup(primary, alt, now, verified) {
             data["bars"][s] = alt["bars"].clone();
             source = format!(
                 "{} · 备用日线",
@@ -132,13 +142,14 @@ pub fn supplement(data: &mut V, c: &Config) {
             json!({"label":source,"overlap":alt["overlap"],"checked":extra["checked"]});
     }
 }
-fn use_backup(primary: &V, alt: &V, t: Time) -> bool {
+fn use_backup(primary: &V, alt: &V, t: Time, verified: bool) -> bool {
     let Some(end) = last_date(&alt["bars"]) else {
         return false;
     };
     if !matches!(alt["source"].as_str(), Some("tencent" | "baostock"))
         || alt["mismatches"] != 0
-        || end.date_naive() >= t.date_naive()
+        || end.date_naive() > t.date_naive()
+        || (end.date_naive() == t.date_naive() && (!verified || t.hour() < 15))
         || end < t - Duration::days(11)
         || last_date(primary).is_some_and(|d| d >= end)
     {
@@ -160,9 +171,21 @@ fn use_backup(primary: &V, alt: &V, t: Time) -> bool {
 fn routes() {
     let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
     let mut alt = json!({"source":"tencent","mismatches":0,"bars":[[(t-Duration::days(1)).timestamp_millis(),1,3,1,2,10]]});
-    assert!(use_backup(&V::Null, &alt, t));
-    assert!(!use_backup(&alt["bars"], &alt, t));
-    assert!(!use_backup(&V::Null, &alt, t + Duration::days(12)));
+    assert!(use_backup(&V::Null, &alt, t, false));
+    assert!(!use_backup(&alt["bars"], &alt, t, false));
+    assert!(!use_backup(&V::Null, &alt, t + Duration::days(12), false));
     alt["mismatches"] = json!(1);
-    assert!(!use_backup(&V::Null, &alt, t));
+    assert!(!use_backup(&V::Null, &alt, t, false));
+}
+
+#[test]
+fn backup_requires_evidence_for_current_date() {
+    let t: Time = "2026-12-25T15:05:00+08:00".parse().unwrap();
+    let mut alt =
+        json!({"source":"tencent","mismatches":0,"bars":[[t.timestamp_millis(),1,3,1,2,10]]});
+    assert!(use_backup(&V::Null, &alt, t, true));
+    assert!(!use_backup(&V::Null, &alt, t, false));
+    assert!(!use_backup(&V::Null, &alt, t - Duration::minutes(10), true));
+    alt["bars"][0][0] = json!((t + Duration::days(1)).timestamp_millis());
+    assert!(!use_backup(&V::Null, &alt, t, true));
 }

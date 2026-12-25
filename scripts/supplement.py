@@ -29,6 +29,37 @@ def atomic(path,text):
     os.replace(stream.name,path)
 
 
+def closed_day(checked,symbols):
+    """Only admit same-day supplements after the local close evidence agrees."""
+    day=checked.strftime("%Y%m%d")
+    if checked.hour<15:
+        return False
+    try:
+        data=json.loads((STATE/f"{day}.json").read_text())
+        plan=data["plan"]
+        if plan["day"]!=day or plan["confirmed"] is not True:
+            return False
+        capture=dt.datetime.fromisoformat(data["captured"])
+        if capture.tzinfo is None or capture>checked or capture.astimezone(SH).date()!=checked.date():
+            return False
+        if capture.astimezone(SH).hour<15:
+            return False
+        inputs=data["inputs"]
+        if not any(row.get("date")==day for row in inputs["calendar"]["item"]):
+            return False
+        quotes=inputs["quotes"]["item"]
+        if len(quotes)!=len(symbols) or {row["thscode"] for row in quotes}!=set(symbols):
+            return False
+        for row in quotes:
+            stamp=dt.datetime.fromtimestamp(row["asof"]/1000,SH)
+            if (stamp.date()!=checked.date() or stamp.hour<15 or
+                    stamp>capture+dt.timedelta(seconds=10) or not row["volume"]>0):
+                return False
+        return True
+    except (OSError,ValueError,KeyError,TypeError,OverflowError,AttributeError):
+        return False
+
+
 def validate_bars(rows,today):
     by_day={}
     for row in rows:
@@ -46,10 +77,10 @@ def validate_bars(rows,today):
     return [by_day[k] for k in sorted(by_day)]
 
 
-def worker(provider,symbol,today):
+def worker(provider,symbol,exclusive_end):
     code,market=symbol.lower().split(".")
-    start=today-dt.timedelta(days=400)
-    end=today-dt.timedelta(days=1)
+    start=exclusive_end-dt.timedelta(days=400)
+    end=exclusive_end-dt.timedelta(days=1)
     if provider=="baostock":
         import baostock as bs
         if bs.login().error_code!="0":
@@ -62,17 +93,17 @@ def worker(provider,symbol,today):
                 rows.append(r.get_row_data())
             if r.error_code!="0":
                 raise RuntimeError("incomplete")
-            return validate_bars(rows,today)
+            return validate_bars(rows,exclusive_end)
         finally:
             bs.logout()
     import akshare as ak
     if provider=="tencent":
         frame=ak.stock_zh_a_hist_tx(symbol=market+code,start_date=str(start),end_date=str(end),adjust="")
-        return validate_bars(frame[["date","open","high","low","close","volume"]].values.tolist(),today)
+        return validate_bars(frame[["date","open","high","low","close","volume"]].values.tolist(),exclusive_end)
     if provider!="eastmoney":
         raise ValueError("unsupported")
     frame=ak.stock_fund_flow_individual_hist_em(symbol=code,market=market)
-    return flow_rows(frame.to_dict(orient="records"),today)
+    return flow_rows(frame.to_dict(orient="records"),exclusive_end)
 
 
 def flow_rows(records,today):
@@ -100,9 +131,9 @@ def flow_rows(records,today):
     return {str(d):data[d] for d in sorted(data)[-10:]}
 
 
-def request(source,symbol):
+def request(source,symbol,exclusive_end):
     try:
-        result=subprocess.run([sys.executable,"-I",__file__,"--worker",source,symbol],
+        result=subprocess.run([sys.executable,"-I",__file__,"--worker",source,symbol,str(exclusive_end)],
              capture_output=True,text=True,timeout=40,check=True)
         return json.loads(result.stdout.splitlines()[-1])
     except subprocess.TimeoutExpired:
@@ -151,12 +182,15 @@ def refresh(mode,symbols):
     checked=dt.datetime.now(SH)
     full=STATE/"history.json"
     primary=json.loads(full.read_text()) if full.exists() else {}
-    meta={"checked":checked.isoformat(),"days":{},"errors":[]}
+    closed=closed_day(checked,symbols)
+    exclusive_end=checked.date()+dt.timedelta(days=int(closed))
+    meta={"checked":checked.isoformat(),"days":{},"errors":[],"close_verified":closed,
+          "latest_allowed":str(exclusive_end-dt.timedelta(days=1))}
     if mode in ("daily","all"):
         output={}
         for symbol in symbols:
             for source in ("tencent","baostock"):
-                response=request(source,symbol)
+                response=request(source,symbol,exclusive_end)
                 if not isinstance(response,list) or not response:
                     meta["errors"].append([symbol,source,response.get("error","empty") if isinstance(response,dict) else "empty"])
                     continue
@@ -179,7 +213,7 @@ def refresh(mode,symbols):
         else:
             series={s:{} for s in symbols}
             for symbol in symbols:
-                value=request("eastmoney",symbol)
+                value=request("eastmoney",symbol,exclusive_end)
                 if not value or "error" in value:
                     error=value.get("error","empty") if value else "empty"
                     meta["errors"].append([symbol,"eastmoney",error])
@@ -208,6 +242,11 @@ def refresh(mode,symbols):
                     atomic(path,text)
                     meta["flow"]=dict(day=day,covered=coverage,total=len(symbols),
                                       net_cells=count,expected_cells=len(symbols)*len(TIERS))
+    if mode in ("flow","all"):
+        status={"checked":meta["checked"],"latest_allowed":meta["latest_allowed"],
+            "close_verified":closed,"result":meta.get("flow"),
+            "issues":[e[-1] for e in meta["errors"] if "eastmoney" in e]}
+        atomic(STATE/"supplement-flow-status.json",json.dumps(status))
     atomic(STATE/"supplement-status.json",json.dumps(meta))
     return meta
 
@@ -216,12 +255,13 @@ if __name__=="__main__":
     os.umask(0o077)
     os.environ.pop("FUYAO_API_KEY",None)
     parser=argparse.ArgumentParser()
-    parser.add_argument("--worker",nargs=2)
+    parser.add_argument("--worker",nargs=3)
     parser.add_argument("mode",nargs="?",choices=["flow","daily","all"],default="daily")
     args=parser.parse_args()
     if args.worker:
         try:
-            data=worker(*args.worker,dt.datetime.now(SH).date())
+            source,symbol,boundary=args.worker
+            data=worker(source,symbol,dt.date.fromisoformat(boundary))
         except Exception as exc:
             data={"error":type(exc).__name__}
         print(json.dumps(data,allow_nan=False))

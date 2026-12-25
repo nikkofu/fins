@@ -1,6 +1,7 @@
 import datetime as dt
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 import sys
@@ -34,6 +35,31 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(s.flow_rows([record],day),{})
         with self.assertRaises(ValueError):
             s.flow_rows([record,record],day+dt.timedelta(days=1))
+    def test_close_requires_calendar_capture_and_every_symbol(self):
+        now=dt.datetime(2026,12,25,15,5,tzinfo=s.SH)
+        stamp=int(now.timestamp()*1000)
+        with tempfile.TemporaryDirectory() as d,patch.object(s,"STATE",Path(d)):
+            path=s.STATE/"20261225.json"
+            def check(asof=stamp,day="20261225",confirmed=True,expected=("A",),captured=now):
+                data=dict(captured=captured.isoformat(),plan=dict(day="20261225",confirmed=confirmed),
+                     inputs=dict(calendar=dict(item=[dict(date=day)]),
+                           quotes=dict(item=[dict(thscode="A",asof=asof,volume=1)])))
+                path.write_text(json.dumps(data))
+                return s.closed_day(now,expected)
+            self.assertFalse(s.closed_day(now,["A"]))
+            self.assertTrue(check())
+            self.assertFalse(check(day="20261224"))
+            self.assertFalse(check(confirmed=False))
+            self.assertFalse(check(expected=["A","B"]))
+            self.assertFalse(check(asof=stamp-600000))
+            self.assertFalse(check(asof=stamp+11000))
+            self.assertFalse(check(captured=now+dt.timedelta(seconds=1)))
+            self.assertFalse(s.closed_day(now-dt.timedelta(hours=1),["A"]))
+    def test_same_day_only_after_close(self):
+        day=dt.date(2026,12,25)
+        row={"日期":day,"主力净流入-净额":9}
+        self.assertEqual(s.flow_rows([row],day),{})
+        self.assertEqual(s.flow_rows([row],day+dt.timedelta(days=1))[str(day)]["main"],9)
     def test_fallback_and_cooldown(self):
         with tempfile.TemporaryDirectory() as d,patch.object(s,"STATE",Path(d)):
             ts=int((dt.datetime.now(s.SH)-dt.timedelta(days=1)).timestamp()*1000)

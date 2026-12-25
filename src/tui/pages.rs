@@ -367,6 +367,13 @@ impl App {
                                     .map(|age| format!("数据时差 {age} 秒"))
                                     .unwrap_or_else(|| "日级，延迟未知".into())
                             ));
+                            if let Some(note) = f["refresh"].as_str() {
+                                p.detail.push(format!(
+                                    "{} · 最近尝试 {}",
+                                    note,
+                                    clean(&f["checked"]).chars().take(19).collect::<String>()
+                                ))
+                            }
                             if f["levels"].is_object() {
                                 let count = &f["coverage"];
                                 p.detail.push(format!(

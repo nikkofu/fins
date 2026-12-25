@@ -212,6 +212,7 @@ const list=Q.map((q,i)=>{
  const amount=f.values[q.thscode];
  add(flowBox,'small',f.kind+' · '+f.source+'　'+f.covered+'/'+f.total);
  add(flowBox,'p','主力净额　'+(Number.isFinite(amount)?amount.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 元':'缺失'));
+ if(f.refresh)add(flowBox,'small',f.refresh+' · 最近尝试 '+time(Date.parse(f.checked)));
  if(f.levels){
  const table=add(flowBox,'table','');table.className='levels';
  const header=add(table,'tr','');for(const label of ['档位','流入','流出','净额'])add(header,'th',label);
