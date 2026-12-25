@@ -153,3 +153,9 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 复制 examples/flows.csv 到 state 目录，再填写已有授权的数据。文件使用 UTF-8、逗号分隔、金额单位元。首列是来源名称，第二列为自选的完整代码，第三列为 YYYY-MM-DD 或带时区的 RFC3339 时间，末列为带正负号的主力净额。空白表示缺失，0 表示明确的零值。每份文件只允许同来源、同一时点，每个标的最多一行。单文件最大 64 KiB。
 
 用 `./start.sh flows import state/input.csv` 校验和导入，用 `./start.sh flows` 查询。无效文件不会覆盖上一版。看板下一轮读取；日期级数据不估算分钟延迟。仅显示在本机，不进入自动模型任务和交易逻辑。原始文件请保存在被 Git 忽略的 state 目录。
+
+### 独立后台会话
+
+在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。启动器在独立会话中托管 live 和一次采样任务。采样器带 --sync，结束后仅将聚合指标发布到 GitHub #10 和 #7。不希望发布时只用前台 `./start.sh live` 和 `python3 scripts/soak.py`。托管进程退出后等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
+
+此方式无需修改登录项或将密钥复制到其他目录。macOS 登录任务若显示 Operation not permitted，先检查实际工作目录和启动终端的访问权限。后台会话不会在退出用户会话、重启或系统休眠期间保证运行。state/session.log 记录本机启动与退出情况，勿公开。历史验收窗口应在停止采样后分别归档，不能删除缺口来拼接连续结果。
