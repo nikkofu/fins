@@ -3,6 +3,10 @@ set -eu
 export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 umask 077
 cd "$(dirname "$0")"
+if [[ ${1:-} == usage || ${1:-} == tui ]]; then
+  unset FUYAO_API_KEY
+  exec ./target/release/fins "$@"
+fi
 if [[ ${1:-} == supplement ]]; then
   shift
   unset FUYAO_API_KEY

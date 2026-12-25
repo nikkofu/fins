@@ -106,11 +106,10 @@ fn summarize(day: &str, state: &V) -> Result<V> {
         "token_totals_match":matched,"details":all.summary(),"groups":list}),
     )
 }
-pub fn run() -> Result<()> {
-    let day = env::args().nth(2).unwrap_or_else(|| date(now()));
+fn ledger(day: &str) -> Result<V> {
     if day.len() != 8
         || !day.bytes().all(|b| b.is_ascii_digit())
-        || chrono::NaiveDate::parse_from_str(&day, "%Y%m%d").is_err()
+        || chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_err()
     {
         return Err("用量日期必须为 YYYYMMDD".into());
     }
@@ -118,7 +117,45 @@ pub fn run() -> Result<()> {
         &fs::read_to_string(format!("state/{day}-agents.json"))
             .map_err(|_| "无法读取所选日期账本")?,
     )?;
-    let result = summarize(&day, &data)?;
+    Ok(data)
+}
+pub fn read(day: &str) -> Result<V> {
+    summarize(day, &ledger(day)?)
+}
+// Keep prompts and output out of both display records and the JSON interface.
+pub fn terminal(day: &str) -> Result<V> {
+    let state = ledger(day)?;
+    let mut report = summarize(day, &state)?;
+    let mut events = vec![];
+    let mut add = |role: &str, r: &V, pending: bool| {
+        events.push(
+            json!({"role":role,"provider":clean(&r["provider"]),"model":clean(&r["model"]),
+            "time":r["started"].as_i64().or_else(||r["at"].as_i64()),"ms":r["ms"].as_u64(),
+            "pending":pending,"ok":r["ok"].as_bool(),"superseded":r["superseded"].as_bool(),
+            "reserve":r["reserved_tokens"].as_u64(),"total":r["usage"]["total"].as_u64()}),
+        );
+    };
+    for entry in state["pending"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        add(&clean(&entry["role"]), entry, true);
+    }
+    if let Some(history) = state["history"].as_array() {
+        for row in history.iter().rev() {
+            add(&clean(&row["role"]), &row["result"], false);
+        }
+    } else if let Some(cache) = state["cache"].as_object() {
+        for (name, record) in cache {
+            add(name, record, false)
+        }
+    }
+    report["events"] = V::Array(events);
+    Ok(report)
+}
+pub fn run(day: &str) -> Result<()> {
+    let result = read(day)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     if result["token_totals_match"] != true {
         return Err("调用回执与账本总量不符".into());

@@ -10,6 +10,7 @@ mod paper;
 mod records;
 mod replay;
 mod session;
+mod tui;
 mod usage;
 mod validation;
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
@@ -391,6 +392,9 @@ fn main() -> Result<()> {
         println!("{}", env!("FINS_BUILD"));
         return Ok(());
     }
+    if matches!(mode.as_str(), "usage" | "tui") {
+        return tui::launch(&mode);
+    }
     let c = config()?;
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;
@@ -410,7 +414,6 @@ fn main() -> Result<()> {
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
-        "usage" => audit::run()?,
         "flows" => flows::cli(&c)?,
         "validate" => validation::run(&c)?,
         "chief" => chief::cli()?,
@@ -516,7 +519,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows | usage"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows | usage | tui"
                     .into(),
             );
         }
