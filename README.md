@@ -31,9 +31,29 @@ cargo test
 - 上海时间每天 15 点前后各在首次成功采集后刷新一次历史日线，变更自选并重启也会刷新。每次每标的一次请求。日线与快照独立，盘中 K 线不会随每次快照重建。
 - 信号核验按当前配置计算日内价格位置、涨幅区间和前 20 根历史日线最高价。仅有足够历史数据时显示高点，排除当日。筛选逻辑仍以收盘计划为准。
 
-### 可选的自动复核
+### 研究任务控制中心
 
-在本机 fins.toml 添加 `auto_review = true` 并重启。仅在当日首次确认收盘且有候选时异步启动一次 Codex CLI，默认关闭。模型服务会收到计划中的证券代码、价格、观察条件和日期等信息。请确认数据授权及费用。进程使用临时目录、只读沙箱，并移除 FUYAO_API_KEY 环境变量。结果存储于 state/YYYYMMDD-review.txt。90 秒超时或失败不自动重试。复核只供阅读，不会修改计划或交易。日内后续候选变化不会触发二次复核。
+在 live 看板下方展开研究任务。每次成功采集产生一组本地规则结果，按条件选择需要模型复核的角色。看板区分本地完成、等待条件、排队、推理中、冷却、失败和预算耗尽。展开可比较本轮数据与历史回答对应的输入。控制中心只读。模型输出不直接触发其他工具、修改配置或下单。
+
+|角色 ID|提供给该角色的证据|
+|---|---|
+|chief|当前时段、样本数、收盘核验阶段|
+|market / sentiment|自选等权涨跌均值 / 上涨家数|
+|news / heat|前三条标题 / 热榜前五名|
+|technical / capital|逐股信号核验 / 快照成交额合计|
+|strategy / risk|确认收盘后的计划 / 有候选才复核风险|
+|review / memory|当日跟踪统计 / 当次归档摘要|
+
+在项目根目录执行 `cp -n agents.example.toml agents.toml`，编辑本地文件后重启 live。示例预设关闭模型，未配置的角色只使用本地规则。旧版 fins.toml 的 auto_review 开启时，如 risk 未启用，会使用 Codex 风险复核。关闭全部自动调用可设 daily_calls = 0。手动 review 是独立命令，不计入自动任务额度。
+
+- max_parallel 为全局并发数，范围 1 至 8。[limits] 为各 CLI 同时运行的上限。候选出现时先安排 risk 和 strategy，再按角色顺序分配。采集不等待模型，排队缓冲仅容纳一轮额外快照，满后跳过新轮次。
+- daily_calls 按上海自然日限制自动启动次数，启动前预留，失败也计数。max_input_chars 只截断角色证据文字。两者均无法保证真实 token 成本。当前没有真实 token 统计。
+- 各 [agents.角色ID] 可设置 enabled、provider、model、thinking、ttl、timeout。可选 cli 指定本机可信可执行文件的绝对路径，否则从 PATH 查找。勿采用来源不明的配置。
+- provider 支持 codex、agy、opencode。model 空字符串使用 CLI 默认值。thinking 可用空字符串、low、medium、high、xhigh，取决于模型支持。映射到 Codex model_reasoning_effort、AGY --effort 和 OpenCode 的 provider/model#variant。OpenCode 使用 thinking 时须提供 model。CLI 需提前登录。
+- ttl 是同一角色完成后的冷却秒数，成功和失败都生效。期间证据变化也不重复调用，次日重置。timeout 是单次运行时限（秒）。本地 state/YYYYMMDD-agents.json 保存当日预留额度和各角色最近结果。不要在运行期间修改。
+- 每次调用在临时目录执行并移除 FUYAO_API_KEY。Codex 使用只读沙箱，AGY 启用沙箱与计划模式，OpenCode 使用 plan。CLI 可能访问自身配置、环境和模型服务，提示词会出现在本机进程参数中。按角色启用前请检查数据授权、隐私及费用。外部新闻为不可信输入。
+
+本地角色是确定性任务，当前没有模型自主改写任务图或策略的权限。研究范围限自选样本，成交额不能代替资金净流入。
 
 ## 导出离线快照
 

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod agents;
 mod desk;
 mod live;
 mod session;

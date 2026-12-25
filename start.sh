@@ -1,5 +1,6 @@
 #!/bin/bash
 set -eu
+export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 umask 077
 cd "$(dirname "$0")"
 if [[ -z ${FUYAO_API_KEY:-} && -f .env ]]; then

@@ -128,70 +128,29 @@ fn research(c: &Config, d: &V) -> V {
     }
     out
 }
-fn review(plan: &V) -> Result<String> {
-    let dir = env::temp_dir().join(format!(
-        "fins-review-{}-{}",
-        std::process::id(),
-        now().timestamp_millis()
-    ));
-    fs::create_dir(&dir)?;
-    let result = (|| -> Result<String> {
-        let output = dir.join("answer.txt");
-        let mut child = Command::new("codex")
-            .current_dir(&dir)
-            .env_remove("FUYAO_API_KEY")
-            .args([
-                "exec",
-                "--ignore-user-config",
-                "--ephemeral",
-                "--sandbox",
-                "read-only",
-                "--skip-git-repo-check",
-                "-o",
-            ])
-            .arg(&output)
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        writeln!(
-            child.stdin.take().unwrap(),
-            "仅依据以下收盘观察计划，列出最重要的反例和下一交易日需要核验的证据，中文150字内。不调用工具，不执行操作，不推断未提供的市场事实。{plan}"
-        )?;
-        for _ in 0..90 {
-            if let Some(status) = child.try_wait()? {
-                if !status.success() {
-                    return Err("Codex 复核失败".into());
-                }
-                return Ok(fs::read_to_string(output)?.chars().take(600).collect());
-            }
-            pause(1)
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        Err("复核超时".into())
-    })();
-    let _ = fs::remove_dir_all(dir);
-    result
-}
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
     data["notes"] = research(c, &data);
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
-    data["ai"] = json!(if !c.auto_review {
-        "未开启自动复核".into()
-    } else {
-        fs::read_to_string(format!("state/{}-review.txt", date(now())))
-            .unwrap_or_else(|_| "等待收盘候选".into())
-    });
-    *feed.write().unwrap() = data.to_string();
+    let mut lock = feed.write().unwrap();
+    if let Ok(old) = serde_json::from_str::<V>(&lock) {
+        data["agents"] = old["agents"].clone()
+    }
+    *lock = data.to_string();
 }
 pub fn run(c: &Config) -> Result<()> {
     let listener = TcpListener::bind(HOST)?;
     let feed = Feed::default();
     publish(&feed, c, "启动中 · 正在核验缓存", 0);
+    let channel = feed.clone();
+    let jobs = agents::start(c.auto_review, move |board| {
+        let mut lock = channel.write().unwrap();
+        if let Ok(mut current) = serde_json::from_str::<V>(&lock) {
+            current["agents"] = board;
+            *lock = current.to_string()
+        }
+    })?;
     let view = feed.clone();
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
@@ -227,28 +186,9 @@ pub fn run(c: &Config) -> Result<()> {
                     }
                 }
                 publish(&feed, c, status, delay);
-                let file = format!("state/{}-review.txt", date(t));
-                if c.auto_review
-                    && !std::path::Path::new(&file).exists()
-                    && let Ok(data) = desk::payload()
-                    && data["plan"]["confirmed"] == true
-                    && !rows(&data["plan"]["plans"]).is_empty()
-                {
-                    let plan = data["plan"].clone();
-                    let channel = feed.clone();
-                    save(&file, "正在复核")?;
-                    publish(&feed, c, status, delay);
-                    thread::spawn(move || {
-                        let answer = review(&plan).unwrap_or_else(|e| e.to_string());
-                        let _ = save(&file, &answer);
-                        let mut lock = channel.write().unwrap();
-                        if let Ok(mut current) = serde_json::from_str::<V>(&lock)
-                            && current["plan"]["day"] == plan["day"]
-                        {
-                            current["ai"] = json!(answer);
-                            *lock = current.to_string()
-                        }
-                    });
+                let snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
+                if jobs.try_send(snapshot).is_err() {
+                    eprintln!("研究队列忙，跳过本轮")
                 }
             }
         }
