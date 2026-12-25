@@ -44,6 +44,12 @@ function listTest(){
  assert(replaced.length===151&&replaced.at(-1)[4]===11.5&&newBars.at(-1)[4]===12);
  assert(activeCandle(bars,{...live,asof:ts-600000},when,'上午盘','已同步')[0]===bars);
  assert(activeCandle(bars,live,when,'上午盘','采集失败')[0]===bars);
+ const f={kind:'sample',source:'fixture',asof:'2026-01-01',values:{X:null,Y:null},
+ covered:1,total:2,coverage:{net:1,expected:8},levels:{X:{large:{net:90000}}}};
+ update({...initial,flows:[f]});draw();
+ assert($('#flows').textContent.includes('9.00')&&$('#flows').textContent.includes('—'));
+ document.querySelectorAll('#watch button')[1].click();
+ assert(!$('#flows').textContent.includes('9.00'));
  document.title='FINS_PASS';
 }
 """

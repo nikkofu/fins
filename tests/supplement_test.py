@@ -21,6 +21,19 @@ class ProviderTest(unittest.TestCase):
         day,csv=s.merge_flow({"a":{"2026-12-24":0},"b":{"2026-12-23":2}})
         self.assertEqual(day,"2026-12-24")
         self.assertIn("b,2026-12-24,\r\n",csv)
+    def test_flow_levels(self):
+        day=dt.date(2026,12,24)
+        record={"日期":day,"主力净流入-净额":42,"超大单净流入-净额":16,
+                "大单净流入-净额":26,"小单净流入-净额":0}
+        series=s.flow_rows([record],day+dt.timedelta(days=1))
+        count,details=s.level_file({"A":series},str(day))
+        self.assertEqual(count,3)
+        self.assertIn("small,,,0.0",details)
+        self.assertNotIn("medium",details)
+        self.assertIn("42.0",s.merge_flow({"A":series})[1])
+        self.assertEqual(s.flow_rows([record],day),{})
+        with self.assertRaises(ValueError):
+            s.flow_rows([record,record],day+dt.timedelta(days=1))
     def test_fallback_and_cooldown(self):
         with tempfile.TemporaryDirectory() as d,patch.object(s,"STATE",Path(d)):
             ts=int((dt.datetime.now(s.SH)-dt.timedelta(days=1)).timestamp()*1000)

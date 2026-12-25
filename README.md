@@ -217,3 +217,21 @@ uv pip install --python state/providers/bin/python -r scripts/providers.txt
 报告分别检查页面覆盖和真实采集截止时间。按上轮计划等待时间（最多一小时）、本轮采集耗时和两分钟容差检查间隔。缺少版本、存在混合版本、历史记录无计划等待时间或缺乏 CLI 样本均需复核。窗口结束后分别报告，GitHub 不会发布本机输入或研究明细。测试用 `python3 tests/window_test.py`，合成时钟只用于检查逻辑，不计入实际验收。
 
 每小时检查回归文件的内容校验值。测试失败后同一小时内可重试一次，初始失败仍保留，最终需要人工核查。可用 `python3 tests/fixture_test.py` 验证文件隔离和重试行为。
+
+### 分档资金证据
+
+旧版主力净额 CSV 继续使用。新增长表模板 [examples/flow_levels.csv](examples/flow_levels.csv)。一行对应一个证券和一个档位，tier 可为 super_large、large、medium、small。inflow_yuan 和 outflow_yuan 填非负绝对金额，net_yuan 可为负。三者同时提供时，流入减流出必须与净额在一分钱内相符。没有的字段留空，真实零填 0。不要根据主力净额猜测其他字段。与原模板一样，每份文件同来源、同时点、仅含当前自选。
+
+```bash
+# 只检查完整性和覆盖统计，不覆盖已有文件
+./start.sh flows verify state/input.csv
+./start.sh flows verify-levels state/levels.csv
+# 仅在确认有权使用后导入
+./start.sh flows import-levels state/levels.csv
+# 隔离复核原始数据往返与失败回滚
+python3 tests/levels_import.py state/levels.csv
+```
+
+同一类别、来源与时点的主力净额和分档记录并列显示。来源不一致或时点不一致时分组呈现。覆盖率以自选数量乘四为分母，流入、流出、净额分别统计。金额不跨来源汇总。verify 只输出时点与覆盖数，不能证明数据使用许可。带时区的时间可计算采集时差，日级日期只表示观察日，无法确定实际到达延迟。不要将私人原始输入提交到仓库。
+
+`./start.sh supplement flow` 按可用字段增加独立的分档历史净额文件。补充数据不含分档流入与流出，不代表供应商端内实时数据。进入终端资金页或按 r 可重读本地文件。浏览器随新版采集服务更新。不会作为模型提示词或模拟交易输入。

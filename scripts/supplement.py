@@ -17,6 +17,8 @@ import tomllib
 from zoneinfo import ZoneInfo
 
 SH=ZoneInfo("Asia/Shanghai")
+TIERS={"super_large":"超大单","large":"大单","medium":"中单","small":"小单"}
+SOURCE="AkShare / 东方财富"
 ROOT=Path(__file__).resolve().parents[1]
 STATE=ROOT/"state"
 
@@ -70,13 +72,31 @@ def worker(provider,symbol,today):
     if provider!="eastmoney":
         raise ValueError("unsupported")
     frame=ak.stock_fund_flow_individual_hist_em(symbol=code,market=market)
+    return flow_rows(frame.to_dict(orient="records"),today)
+
+
+def flow_rows(records,today):
+    def money(value):
+        if value is None:
+            return None
+        number=float(value)
+        if math.isnan(number):
+            return None
+        if not math.isfinite(number) or abs(number)>1e15:
+            raise ValueError("invalid amount")
+        return number
     data={}
-    for date,value in frame[["日期","主力净流入-净额"]].values.tolist():
-        if not isinstance(date,dt.date) or date>=today or not math.isfinite(float(value)):
+    for row in records:
+        date=row.get("日期")
+        if type(date) is not dt.date or date>=today:
             continue
-        if date in data or abs(float(value))>1e15:
-            raise ValueError("invalid")
-        data[date]=float(value)
+        main=money(row["主力净流入-净额"])
+        if main is None:
+            continue
+        if date in data:
+            raise ValueError("duplicate date")
+        levels={key:money(row.get(label+"净流入-净额")) for key,label in TIERS.items()}
+        data[date]={"main":main,"levels":levels}
     return {str(d):data[d] for d in sorted(data)[-10:]}
 
 
@@ -100,8 +120,24 @@ def merge_flow(series):
     writer=csv.writer(out)
     writer.writerow(["source","thscode","asof","main_net_yuan"])
     for symbol,data in series.items():
-        writer.writerow(["AkShare / 东方财富",symbol,day,data.get(day)])
+        selected=data.get(day)
+        writer.writerow([SOURCE,symbol,day,selected.get("main") if isinstance(selected,dict) else selected])
     return day,out.getvalue()
+
+
+def level_file(series,day):
+    out=io.StringIO()
+    writer=csv.writer(out)
+    writer.writerow(["source","thscode","asof","tier","inflow_yuan","outflow_yuan","net_yuan"])
+    count=0
+    for symbol,history in series.items():
+        values=history.get(day,{})
+        for tier in TIERS:
+            net=values.get("levels",{}).get(tier) if isinstance(values,dict) else None
+            if net is not None:
+                writer.writerow([SOURCE,symbol,day,tier,None,None,net])
+                count+=1
+    return count,out.getvalue()
 
 
 def compare(bars,primary):
@@ -161,8 +197,17 @@ def refresh(mode,symbols):
                 if old and (day<old[0]["asof"] or (day==old[0]["asof"] and coverage<sum(bool(r["main_net_yuan"]) for r in old))):
                     meta["errors"].append(["eastmoney","kept_better_cache"])
                 else:
+                    count,details=level_file(series,day)
+                    level_path=STATE/"supplement-flow-levels.csv"
+                    prev=list(csv.DictReader(level_path.read_text().splitlines())) if level_path.is_file() else []
+                    if count and (not prev or prev[0]["asof"]<day or
+                                  (prev[0]["asof"]==day and count>=len(prev))):
+                        atomic(level_path,details)
+                    elif prev:
+                        meta["errors"].append(["eastmoney","kept_previous_levels"])
                     atomic(path,text)
-                    meta["flow"]=dict(day=day,covered=coverage,total=len(symbols))
+                    meta["flow"]=dict(day=day,covered=coverage,total=len(symbols),
+                                      net_cells=count,expected_cells=len(symbols)*len(TIERS))
     atomic(STATE/"supplement-status.json",json.dumps(meta))
     return meta
 

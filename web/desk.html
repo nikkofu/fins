@@ -22,6 +22,9 @@ details[open]{border-color:#39505d}#budget{line-height:1.8}
 #tools{border-block:1px solid var(--line);padding:7px 0;margin:14px 0 0;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 #tools button{font-size:12px}#tools button+button{margin:0}#hint{margin-left:auto}#notices{color:#fac774;line-height:1.8;font-size:13px}
 #ohlc{line-height:1.8;margin:9px 0}#tools .divider{height:15px;width:1px;background:#314158}
+.levels{font-size:11px;table-layout:fixed;width:100%;text-align:right;margin:10px 0;border-collapse:collapse}
+.levels th,.levels td{padding:5px 1px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.levels th{color:var(--muted);font-weight:normal}.levels :is(th,td):first-child{width:36px;text-align:left}
 </style>
 <header><strong><i></i>FINS</strong><span>沪深北 · 研究台</span><b id="sync"></b><small id="stamp"></small></header>
 <main><section><div class="row"><div><span id="symbol"></span><span id="price"></span>　<span id="pct"></span></div><div id="ranges"></div></div>
@@ -209,6 +212,19 @@ const list=Q.map((q,i)=>{
  const amount=f.values[q.thscode];
  add(flowBox,'small',f.kind+' · '+f.source+'　'+f.covered+'/'+f.total);
  add(flowBox,'p','主力净额　'+(Number.isFinite(amount)?amount.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 元':'缺失'));
+ if(f.levels){
+ const table=add(flowBox,'table','');table.className='levels';
+ const header=add(table,'tr','');for(const label of ['档位','流入','流出','净额'])add(header,'th',label);
+ for(const [key,title] of Object.entries({super_large:'超大',large:'大单',medium:'中单',small:'小单'})){
+ const line=add(table,'tr','');add(line,'td',title);
+ for(const k of ['inflow','outflow','net']){
+ const amount=f.levels[q.thscode]?.[key]?.[k];
+ const cell=add(line,'td',Number.isFinite(amount)?fmt(amount/10000):'—');
+ if(Number.isFinite(amount))cell.title=fmt(amount)+' 元'
+ }}
+ add(flowBox,'small','万元 · 分档净额覆盖 '+f.coverage.net+'/'+f.coverage.expected+' · — 未知');
+ add(flowBox,'br','')
+ }
  add(flowBox,'small',f.asof+(f.age_seconds==null?' · 历史日级，延迟未知':' · 采集时距数据 '+f.age_seconds+' 秒'))
  }
  reset(count)};return a});

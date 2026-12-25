@@ -189,10 +189,21 @@ impl App {
                 }
             }
         }
+        if self.tab == 4 {
+            self.reload_flows()
+        }
         self.checked = now().format("%H:%M:%S").to_string();
         self.reload_day();
         if self.tab == 6 {
             self.health = records::health().unwrap_or_default();
+        }
+    }
+    fn reload_flows(&mut self) {
+        if let Ok(c) = config() {
+            if !self.data.is_object() {
+                self.data = json!({});
+            }
+            self.data["flows"] = flows::snapshot(&c)
         }
     }
     fn reload_day(&mut self) {
@@ -510,7 +521,11 @@ impl App {
                         p.head.push((GOLD, e.into()));
                         continue;
                     }
-                    for (s, amount) in f["values"].as_object().into_iter().flatten() {
+                    let mut available: Vec<_> =
+                        f["values"].as_object().into_iter().flatten().collect();
+                    available
+                        .sort_by_key(|(s, amount)| amount.is_null() && f["levels"][*s].is_null());
+                    for (s, amount) in available {
                         p.list.push((
                             BASE,
                             format!(
@@ -522,13 +537,46 @@ impl App {
                         ));
                         if p.list.len() - 1 == self.index {
                             p.detail.push(format!(
-                                "{}  ·  {}   覆盖 {}/{}   数据时差 {} 秒",
+                                "{}  ·  {}   覆盖 {}/{}   {}",
                                 clean(&f["kind"]),
                                 clean(&f["source"]),
                                 val(&f["covered"]),
                                 val(&f["total"]),
-                                val(&f["age_seconds"])
-                            ))
+                                f["age_seconds"]
+                                    .as_u64()
+                                    .map(|age| format!("数据时差 {age} 秒"))
+                                    .unwrap_or_else(|| "日级，延迟未知".into())
+                            ));
+                            if f["levels"].is_object() {
+                                let count = &f["coverage"];
+                                p.detail.push(format!(
+                                    "分档净额覆盖 {}/{}  ·  元，— 表示未知",
+                                    val(&count["net"]),
+                                    val(&count["expected"])
+                                ));
+                                p.detail.push(
+                                    "档位             流入            流出            净额".into(),
+                                );
+                                for (tier, label) in flows::TIERS {
+                                    let part = &f["levels"][s][tier];
+                                    if w < 57 {
+                                        p.detail.push(format!("{label}  净 {}", val(&part["net"])));
+                                        p.detail.push(format!(
+                                            "  入 {}  出 {}",
+                                            val(&part["inflow"]),
+                                            val(&part["outflow"])
+                                        ))
+                                    } else {
+                                        p.detail.push(format!(
+                                            "{label}{} {:>15} {:>15} {:>15}",
+                                            if label == "超大单" { "" } else { "  " },
+                                            val(&part["inflow"]),
+                                            val(&part["outflow"]),
+                                            val(&part["net"])
+                                        ))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -593,6 +641,9 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        if tab == 4 {
+            self.reload_flows()
+        }
         self.expanded = false;
         if tab == 6 {
             self.health = records::health().unwrap_or_default()

@@ -18,6 +18,10 @@ fixture={"calls":1,"cache":{"market":{"provider":"fake","model":"test","answer":
 with tempfile.TemporaryDirectory() as tmp:
     state=Path(tmp)/"state"
     state.mkdir()
+    (Path(tmp)/"fins.toml").write_bytes((binary.parents[2]/"fins.example.toml").read_bytes())
+    template=(binary.parents[2]/"examples/flow_levels.csv").read_text()
+    (state/"local-flow-levels.csv").write_text(template+"test,601398.SH,2020-01-01,large,,,12345.67\n")
+
     (state/f"{day}-agents.json").write_text(json.dumps(fixture))
     data=subprocess.check_output([binary,"usage"],cwd=tmp)
     assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
@@ -43,6 +47,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(None,"AI 用量")
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行"],1):
             check(str(k).encode()," /   "+title)
+        check(b"5","12345.67")
+        check(b"j","▸ 000002.SZ")
+        check(b"k","12345.67")
         check(b"2","AI 用量")
         check(b"\r","调用明细")
         check(b"\r","查看逐次调用")
