@@ -1,5 +1,5 @@
 """24-hour local sampler. No provider calls. Optional aggregate Issue #10 report."""
-import datetime as dt
+from coverage_report import report, points, DAY
 import fcntl
 import json
 import os
@@ -51,60 +51,58 @@ def mock_cli():
     except (OSError,subprocess.TimeoutExpired):
         return False
 
-def report():
-    points=[json.loads(s) for s in log.read_text().splitlines() if s] if log.exists() else []
-    if not points:return {"samples":0}
-    gaps=[b["at"]-a["at"] for a,b in zip(points,points[1:])]
-    runs=[]
-    for path in sorted(root.glob("????????-health.jsonl")):
-        for line in path.read_text().splitlines():
-            v=json.loads(line)
-            if points[0]["at"]<=dt.datetime.fromisoformat(v["at"]).timestamp()<=points[-1]["at"]:runs.append(v)
-    def values(key):return [r[key] for r in runs if r.get(key)!=None]
-    samples=values("rss_kib")
-    return dict(duration_s=int(points[-1]["at"]-points[0]["at"]),samples=len(points),
-        max_gap_s=round(max(gaps,default=0)),offline=sum(not p["online"] for p in points),
-        overdue=sum(p.get("late",False) for p in points),
-        mock_batches=sum("mock_ok" in p for p in points),mock_failures=sum(p.get("mock_ok") is False for p in points),
-        browser_tests=sum("browser_ok" in p for p in points),browser_failures=sum(p.get("browser_ok") is False for p in points),
-        browser_peak_kib=max((p.get("browser_kib") or 0 for p in points),default=0) or None,
-        cycles=len(runs),failed=sum(not r["success"] for r in runs),requests=sum(values("requests")),
-        rss_start_kib=samples[0] if samples else None,rss_end_kib=samples[-1] if samples else None,
-        rss_peak_kib=max(samples,default=None),history_peak_bytes=max(values("history_bytes"),default=None),
-        cli_peak_kib=max(values("cli_peak_kib"),default=None))
+def publish(issue,body,start):
+    key=f"fins-soak-{int(start)}-{issue}"
+    marker=root/(key+".sent")
+    if marker.exists():return
+    tag=f"<!-- {key} -->"
+    repo="nikkofu/fins"
+    for delay in (0,10,60,300):
+        time.sleep(delay)
+        try:
+            # Also check the remote marker in case a previous POST lost its response.
+            existing=subprocess.run(["gh","api",f"repos/{repo}/issues/{issue}/comments",
+                "--paginate","--jq",'.[]|select(.body|contains("'+tag+'"))|.id'],
+                capture_output=True,timeout=40,check=True)
+            if not existing.stdout.strip():
+                subprocess.run(["gh","issue","comment",str(issue),"--repo",repo,"--body",body+"\n"+tag],
+                               timeout=40,check=True)
+            marker.touch()
+            return
+        except (subprocess.SubprocessError,OSError):
+            continue
+    raise RuntimeError(f"请恢复 gh 后运行 python3 scripts/soak.py --sync 补发 #{issue}")
+
 
 if __name__=="__main__":
     if "--report" in sys.argv:
-        print(json.dumps(report(),indent=2))
+        print(json.dumps(report(log),indent=2))
         sys.exit()
     with (root/"soak.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        previous=log.read_text().splitlines() if log.exists() else []
-        started=json.loads(previous[0])["at"] if previous else time.time()
-        last_browser=max((json.loads(s)["at"] for s in previous if 'browser_ok' in s),default=0)
-        last_mock=max((json.loads(s)["at"] for s in previous if "mock_ok" in s),default=0)
-        while True:
+        previous,_=points(log)
+        started=previous[0]["at"] if previous else time.time()
+        last_browser=max((s["at"] for s in previous if 'browser_ok' in s),default=0)
+        last_mock=max((s["at"] for s in previous if "mock_ok" in s),default=0)
+        while not previous or previous[-1]["at"]<started+DAY:
             point=dict(at=time.time(),**probe())
             if point["at"]-last_browser>=3600:
-                point.update(benchmark())
+                try:point.update(benchmark())
+                except (OSError,subprocess.SubprocessError):point["browser_ok"]=False
                 last_browser=point["at"]
             if point["at"]-last_mock>=3600:
                 point["mock_ok"]=mock_cli()
                 last_mock=point["at"]
             with log.open("a") as f:print(json.dumps(point),file=f)
-            if point["at"]-started>=86400:break
+            if point["at"]-started>=DAY:break
             time.sleep(max(1,60-(time.time()-point["at"])))
-        result=report()
+        result=report(log)
         print(result)
-        if "--sync" in sys.argv and not (root/"soak.sent").exists():
-            body="本机 24 小时采样窗口结束。仅同步统计，离线与缺口计入结果，尚需复核。\n\n```json\n"+json.dumps(result,indent=2)+"\n```"
-            # Publish just aggregate numbers. Do not overwrite an issue edited during sampling.
-            for issue,message in [("10",body),("7","24 小时本地采样窗口已结束，完整报告见 #10。"
-                                       f"采样 {result['samples']} 次，最大间隔 {result['max_gap_s']} 秒，"
-                                       f"离线 {result['offline']} 次，浏览器失败 {result['browser_failures']} 次，"
-                                       f"模拟调度失败 {result['mock_failures']} 次。实际覆盖待核验。")]:
-                marker=root/("soak-"+issue+".sent")
-                if marker.exists():continue
-                subprocess.run(["gh","issue","comment",issue,"--repo","nikkofu/fins","--body",message],check=True)
-                marker.touch()
-            (root/"soak.sent").touch()
+        if "--sync" in sys.argv and result["duration_s"]>=DAY:
+            body="本机 24 小时采样窗口结束。仅同步聚合指标，缺口与异常保留。\n\n```json\n"+json.dumps(result,indent=2)+"\n```"
+            publish(10,body,started)
+            publish(7,"24 小时采样已结束，完整报告见 #10。"
+                    f"覆盖 {result['minutes']}/1440 分钟，最大间隔 {result['max_gap_s']} 秒，"
+                    f"离线 {result['offline']} 次，浏览器通过 {result['browser_hours']} 个小时，"
+                    f"模拟调度通过 {result['mock_hours']} 个小时。"
+                    f"核验状态 {result['verdict']}。",started)

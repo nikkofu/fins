@@ -21,7 +21,7 @@ pub fn sample_cli(group: u32) {
         CLI_PEAK.fetch_max(rss, Ordering::Relaxed);
     }
 }
-pub fn sample(start: std::time::Instant, ok: bool, requests: usize) -> Result<()> {
+pub fn sample(start: std::time::Instant, ok: bool, degraded: bool, requests: usize) -> Result<()> {
     let rss = Command::new("/bin/ps")
         .env_remove("FUYAO_API_KEY")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -29,7 +29,7 @@ pub fn sample(start: std::time::Instant, ok: bool, requests: usize) -> Result<()
         .ok()
         .and_then(|x| String::from_utf8(x.stdout).ok()?.trim().parse::<u64>().ok());
     let peak = CLI_PEAK.swap(0, Ordering::Relaxed);
-    let line = json!({"cli_peak_kib":(peak>0).then_some(peak),"history_bytes":fs::metadata("state/history.json").ok().map(|v|v.len()),"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
+    let line = json!({"pid":std::process::id(),"degraded":degraded,"cli_peak_kib":(peak>0).then_some(peak),"history_bytes":fs::metadata("state/history.json").ok().map(|v|v.len()),"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)

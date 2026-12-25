@@ -175,6 +175,7 @@ pub fn run(c: &Config) -> Result<()> {
         let before = records::REQUESTS.load(std::sync::atomic::Ordering::Relaxed);
         let result = cycle(c);
         let success = result.is_ok();
+        let mut degraded = false;
         match result {
             Err(e) => {
                 delay = (delay * 2).min(3600).max(c.interval_seconds);
@@ -212,12 +213,17 @@ pub fn run(c: &Config) -> Result<()> {
                 delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
                 publish(&feed, c, status, delay);
                 let snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
+                degraded = status != "已同步"
+                    || rows(&snapshot["news"]).is_empty()
+                    || rows(&snapshot["hot"]).is_empty()
+                    || snapshot["plan"]["next"].is_null();
                 if jobs.try_send(snapshot).is_err() {
+                    degraded = true;
                     eprintln!("研究队列忙，跳过本轮")
                 }
             }
         }
-        if let Err(e) = records::sample(start, success, before) {
+        if let Err(e) = records::sample(start, success, degraded, before) {
             eprintln!("采样失败 {e}")
         }
         let deadline = now().timestamp() + delay as i64;
