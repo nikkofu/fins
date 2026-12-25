@@ -142,11 +142,35 @@ function indicators(series){
  })
 }
 let ind=[];
+function activeCandle(series,q,captured,phase,status){
+ const raw=series||[],t=Date.parse(captured),asof=q.asof;
+ const {open_price:o,high_price:h,low_price:l,last_price:p,volume:v}=q;
+ if(!['上午盘','午休','下午盘','收盘核验','盘后'].includes(phase)||
+    ![t,asof,o,h,l,p,v].every(Number.isFinite)||t-asof< -10000||t-asof>=300000||
+    status==='启动中 · 正在核验缓存'||status?.includes('采集失败')||
+    !(v>0&&l>0&&l<=Math.min(o,p)&&h>=Math.max(o,p))||
+    time(t).slice(0,10)!==time(asof).slice(0,10))return [raw,''];
+ const day=Math.floor((asof+28800000)/86400000)*86400000-28800000;
+ const last=raw.at(-1)?.[0];
+ if(last>day)return [raw,''];
+ const next=raw.slice();
+ if(last===day)next.pop();
+ next.push([day,o,h,l,p,v]);
+ return [next,time(asof).slice(11)<'15:00'?'盘中临时柱':'收盘时段快照'];
+}
+let dueAt=0,serverOK=false;
+function freshness(){
+ if(!initial&&serverOK&&dueAt&&Date.now()>dueAt+120000){
+  txt('#sync','采集超期 · 请检查服务');$('#sync').style.color='#fac774'
+ }
+}
+if(!initial)setInterval(freshness,15000);
 function update(D){
+ serverOK=true;dueAt=D.due||0;
  txt('#sync',D.status||'离线快照');
  $('#sync').style.color=D.status&&D.status!=='已同步'?'#fac774':'';
  if(D.due)txt('#due','预计下轮 '+time(D.due));
- if(!D.quotes)return;
+ freshness();if(!D.quotes)return;
  const Q=D.quotes.item,P=D.plan,selected=$('#symbol').textContent,anchor=end<bars.length?bars[end-1]?.[0]:null;
  for(const id of ['#news','#hot','#watch'])$(id).replaceChildren();
  const st=D.study,b=D.breadth;
@@ -159,7 +183,7 @@ txt('#stamp','快照　'+time(D.quotes.timestamp));txt('#phase',(P.phase||'')+'�
 txt('#next',P.next||'待确认');txt('#explain','筛选依据为当日自选快照。日线单独更新，最后一根可能尚未收盘。');
 for(const [t,n] of D.news){let row=add($('#news'),'div','');add(row,'small',t?time(t).slice(5):'—');add(row,'span',n)}
 D.hot.forEach((n,i)=>{let row=add($('#hot'),'div','');add(row,'b',String(i+1).padStart(2,'0'));add(row,'span',n)});
-checkAlerts(Q,!initial&&D.status==="已同步");
+checkAlerts(Q,!initial&&D.status==="已同步"&&D.due+120000>Date.now());
 const list=Q.map((q,i)=>{
  let a=add($('#watch'),'button',''),g=q.price_change_ratio_pct,change=(g>0?'+':'')+fmt(g)+'%';
  add(a,'span',q.thscode);add(a,'span',fmt(q.last_price));add(a,'span',change).style.color=color(g);
@@ -168,11 +192,12 @@ const list=Q.map((q,i)=>{
  txt('#status',plan?'突破观察 '+plan.trigger+' · 失效 '+plan.invalidate:(P.reasons||[]).join(' · ')||'未入选次日观察');
  if(currentKey!==q.thscode){setTool('');currentKey=q.thscode;locate=null}
  book=readBook(currentKey);checkAlerts([],false);
- bars=D.bars?.[q.thscode]||[];ind=indicators(bars);
+ const [view,origin]=activeCandle(D.bars?.[q.thscode],q,D.captured,P.phase,D.status);
+ bars=view;ind=indicators(bars);
  txt('#notes',(D.notes?.[q.thscode]||[]).join('\n'));
  const lag=Date.parse(D.captured)-q.asof;
  const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
- txt('#explain',stamp+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · 末根可能未收盘':'日线待同步'));
+ txt('#explain',stamp+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
  reset(count)};return a});
 if(!Q.length){bars=[];currentKey='';locate=null;setTool('');reset(count);for(const id of ['#price','#symbol','#notes','#pct','#status'])txt(id,'—')}
 const i=Q.findIndex(q=>q.thscode===selected);
@@ -185,7 +210,7 @@ function draw(){
  const w=C.clientWidth,h=C.clientHeight,r=devicePixelRatio;
  if(C.width!==Math.round(w*r)||C.height!==Math.round(h*r)){C.width=Math.round(w*r);C.height=Math.round(h*r)}
  ctx.setTransform(r,0,0,r,0,0);ctx.clearRect(0,0,w,h);ctx.font='11px monospace';
- if(!bars.length){txt('#ohlc','暂无日线，请更新 history');return}
+ if(!bars.length){locate=null;txt('#ohlc','暂无日线，请更新 history');return}
  let start=Math.max(0,end-count),a=bars.slice(start,end),W=w-64,H=h*.72,step=W/a.length;
  const max=Math.max(...a.map(b=>b[2])),min=Math.min(...a.map(b=>b[3])),vol=Math.max(1,...a.map(b=>b[5]));
  locate=(px,py)=>{if(px<0||px>=W||py<12||py>H-12)return null;
@@ -240,7 +265,7 @@ else {
  if(!response.ok)throw Error();
  const body=await response.text();
  if(body!==previous){update(JSON.parse(body));previous=body;etag=response.headers.get('ETag')}
- }catch{previous='';etag='';txt('#sync','连接中断 · 缓存仅供参考');$('#sync').style.color='#ff7880'}
+ }catch{serverOK=false;previous='';etag='';txt('#sync','连接中断 · 缓存仅供参考');$('#sync').style.color='#ff7880'}
  finally{setTimeout(poll,document.hidden?30000:5000)}
  }
  poll()

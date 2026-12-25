@@ -36,6 +36,14 @@ function listTest(){
  update({...initial,quotes:{...initial.quotes,item:[]}});draw();
  assert(!bars.length && $('#symbol').textContent==='—');
  update(initial);draw();assert(bars.length===150);
+ const ts=Date.parse('2026-01-02T10:00:00+08:00'), when=new Date(ts).toISOString();
+ const live={asof:ts,open_price:10,high_price:13,low_price:9,last_price:12,volume:55};
+ const [newBars,origin]=activeCandle(bars,live,when,'上午盘','已同步');
+ assert(origin==='盘中临时柱'&&newBars.length===151&&bars.length===150);
+ const [replaced]=activeCandle(newBars,{...live,last_price:11.5},when,'上午盘','已同步');
+ assert(replaced.length===151&&replaced.at(-1)[4]===11.5&&newBars.at(-1)[4]===12);
+ assert(activeCandle(bars,{...live,asof:ts-600000},when,'上午盘','已同步')[0]===bars);
+ assert(activeCandle(bars,live,when,'上午盘','采集失败')[0]===bars);
  document.title='FINS_PASS';
 }
 """
