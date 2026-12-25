@@ -372,8 +372,45 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
     let mut cost = state["cost"].as_u64().unwrap_or(0);
     let unknown_cost = state["priced"].as_u64().unwrap_or(0) < calls;
     let mut board = json!({"cost":cost,"costLimit":s.daily_cost_units,"reserved":reserved,"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
+    let mission = chief::record(d)?;
+    board["chief"] = mission.clone();
     let mut queue = Vec::new();
-    for (i, (name, note, ready)) in evidence(d).into_iter().enumerate() {
+    for (i, (name, mut note, mut ready)) in evidence(d).into_iter().enumerate() {
+        if name == "chief" {
+            note = format!(
+                "{} · {} · {}",
+                note,
+                clean(&mission["event"]),
+                clean(&mission["counter"])
+            )
+        }
+        if name == "strategy" && mission["approval"] == true {
+            note = format!("{}。{note}", clean(&mission["counter"]));
+        }
+        if name == "risk" {
+            note = format!("{}。{}。{}", mission["context"], mission["counter"], note)
+        }
+        if name == "review" && !mission["previous"].is_null() {
+            note += &format!(
+                " · 历史 {} {}，仅作复盘，不作为当前信号",
+                clean(&mission["previous"]["day"]),
+                clean(&mission["previous"]["event"])
+            );
+        }
+        if mission["priority"] == 0
+            && matches!(
+                name,
+                "market" | "sentiment" | "capital" | "technical" | "strategy" | "risk"
+            )
+        {
+            ready = false
+        }
+        let approval =
+            name == "strategy" && mission["approval"] == true && mission["decision"] != "approve";
+        if approval {
+            ready = false
+        }
+
         let mut row = json!({"name":name,"note":note,"status":if ready{"本地完成"}else{"等待条件"},"provider":"rust"});
         if let Some(r) = s.agents.get(name).filter(|r| r.enabled) {
             row["provider"] = json!(r.provider);
@@ -383,12 +420,17 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
             row["timeout"] = json!(r.timeout);
             if ready {
                 let prev = &state["cache"][name];
-                if cached(prev, r, now().timestamp())
-                    || (prev["ok"] == true
-                        && prev["input"] == note
-                        && prev["provider"] == r.provider
-                        && prev["model"] == r.model
-                        && prev["thinking"] == r.thinking)
+                let same_case =
+                    !matches!(name, "risk" | "strategy") || prev["event"] == mission["id"];
+                if !same_case && cached(prev, r, now().timestamp()) {
+                    row["status"] = json!("新事件等待冷却");
+                } else if same_case
+                    && (cached(prev, r, now().timestamp())
+                        || (prev["ok"] == true
+                            && prev["input"] == note
+                            && prev["provider"] == r.provider
+                            && prev["model"] == r.model
+                            && prev["thinking"] == r.thinking))
                 {
                     row["status"] = json!(if cached(prev, r, now().timestamp()) {
                         "冷却中"
@@ -407,24 +449,50 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
                 }
             }
         }
+        if approval {
+            row["status"] = json!(if mission["decision"] == "reject" {
+                "人工驳回"
+            } else {
+                "待人工批准"
+            })
+        }
         board["items"].as_array_mut().unwrap().push(row);
     }
-    queue.sort_by_key(|(_, role, _, _)| match *role {
-        "risk" => 0,
-        "strategy" => 1,
-        _ => 2,
+    queue.sort_by_key(|(_, role, _, _)| {
+        rows(&mission["roles"])
+            .iter()
+            .position(|v| v == role)
+            .unwrap_or(99)
     });
     let (send, recv) = mpsc::channel::<(usize, &str, Route, (String, V), bool, u128)>();
     let mut active = Map::<String, usize>::new();
     let mut running = 0;
     loop {
         while running < s.max_parallel {
-            let Some(index) = queue.iter().position(|(_, _, r, _)| {
+            let Some(index) = queue.iter().position(|(_, role, r, _)| {
+                if *role == "strategy"
+                    && matches!(
+                        board["items"][8]["status"].as_str(),
+                        Some("推理中" | "排队")
+                    )
+                {
+                    return false;
+                }
+
                 active.get(&r.provider).copied().unwrap_or(0) < s.limits[&r.provider]
             }) else {
                 break;
             };
             let (i, name, r, note) = queue.remove(index);
+            if name == "strategy"
+                && mission["approval"] == true
+                && board["items"][8]["provider"] != "rust"
+                && (board["items"][8]["last"]["ok"] != true
+                    || board["items"][8]["last"]["event"] != mission["id"])
+            {
+                board["items"][i]["status"] = json!("待风险复核");
+                continue;
+            }
             if date(now()) != day {
                 board["items"][i]["status"] = json!("已跨日");
                 continue;
@@ -496,7 +564,7 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
             board["tokens"] = json!(total);
             board["known"] = json!(known);
         }
-        let entry = json!({"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
+        let entry = json!({"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
         state["history"]
             .as_array_mut()
             .ok_or("历史记录损坏")?
@@ -574,13 +642,13 @@ mod simulation {
         s.agents.insert("chief".into(), clone.clone());
         s.agents.insert("memory".into(), clone.clone());
         s.daily_calls = 3;
-        let d = json!({"plan":{"day":date(now())},"quotes":{"item":[{"volume":1,"price_change_ratio_pct":1}]}});
+        let d = json!({"plan":{"day":date(now())},"quotes":{"item":[{"asof":now().timestamp_millis(),"volume":1,"price_change_ratio_pct":1}]}});
         let history = std::cell::RefCell::new(Vec::new());
         let display = |v| history.borrow_mut().push(v);
         dispatch(&s, &d, &display).unwrap();
         let first = history.borrow()[0].clone();
         assert_eq!(first["running"], 2);
-        assert_eq!(first["items"][1]["status"], "排队");
+        assert_eq!(first["items"][0]["status"], "排队");
         assert_eq!(first["items"][5]["status"], "推理中");
         dispatch(&s, &d, &display).unwrap();
         let last = history.borrow().last().unwrap().clone();
@@ -609,6 +677,23 @@ mod simulation {
         s.cost_per_call.insert("agy".into(), 5);
         dispatch(&s, &d, &display).unwrap();
         assert_eq!(history.borrow().last().unwrap()["calls"], 3);
+        let mut after = d.clone();
+        after["plan"]["confirmed"] = json!(true);
+        after["plan"]["plans"] = json!([{"symbol":"sample"}]);
+        let local = toml::from_str::<Settings>(include_str!("../agents.example.toml")).unwrap();
+        dispatch(&local, &after, &display).unwrap();
+        let mission = history.borrow().last().unwrap()["chief"].clone();
+        assert_eq!(
+            history.borrow().last().unwrap()["items"][7]["status"],
+            "待人工批准"
+        );
+        let path = format!("state/{}-decision", clean(&mission["id"]));
+        save(&path, "reject").unwrap();
+        dispatch(&local, &after, &display).unwrap();
+        assert_eq!(
+            history.borrow().last().unwrap()["items"][7]["status"],
+            "人工驳回"
+        );
         clone.timeout = 1;
         clone.model = "slow".into();
         assert_eq!(

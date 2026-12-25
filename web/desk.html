@@ -18,6 +18,7 @@ footer{margin-top:1px} @media(max-width:860px){main{grid-template-columns:1fr}se
 details{border:1px solid var(--line);border-radius:8px;padding:12px;overflow-wrap:anywhere;background:#0b121d}
 summary{cursor:pointer}details p{white-space:pre-line;font-size:13px}details summary span{color:var(--accent);float:right;font-size:12px}
 details[open]{border-color:#39505d}#budget{line-height:1.8}
+#chief{background:#142732;border-left:3px solid var(--accent);padding:14px 16px;margin-bottom:16px;border-radius:0 6px 6px 0}#chief p{margin:6px 0}
 </style>
 <header><strong><i></i>FINS</strong><span>沪深北 · 研究台</span><b id="sync"></b><small id="stamp"></small></header>
 <main><section><div class="row"><div><span id="symbol"></span><span id="price"></span>　<span id="pct"></span></div><div id="ranges"></div></div>
@@ -26,7 +27,7 @@ details[open]{border-color:#39505d}#budget{line-height:1.8}
 <aside><h2>自选行情</h2><div id="watch"></div><hr>
 <h2 class="row">次日观察 <b id="next"></b></h2><p id="phase"></p><div id="status"></div><hr><h2>信号核验</h2><p style="white-space:pre-line" id="notes"></p><p class="sub" id="explain"></p></aside>
 <section id="control"><h2 class="row">研究任务 <b id="summary">等待首次采集</b></h2>
-<div id="market"></div><p id="study" class="sub"></p><div class="sub" id="budget"></div><div id="roles"></div></section>
+<div id="chief" hidden><div class="row"><b id="event"></b><small id="source"></small></div><p id="counter"></p><small id="prior"></small></div><div id="market"></div><p id="study" class="sub"></p><div class="sub" id="budget"></div><div id="roles"></div></section>
 <section><h2>市场快讯</h2><div id="news"></div></section><aside><h2>同花顺热榜 <small id="heat"></small></h2><div id="hot"></div></aside></main>
 <footer>扶摇数据 · 上海时间 · <span id="due">本地快照</span><span>仅供研究　/　无订单接口</span></footer>
 <script>
@@ -41,6 +42,14 @@ function reset(n){count=n;end=bars.length;hover=null;request()}
 function showAgents(a){
  if(!a){txt('#summary',initial?'离线快照':'等待首次采集');return}
  if(a.error){txt('#summary',a.error);return}
+ const m=a.chief;
+ $('#chief').hidden=!m;
+ if(m){
+  txt('#event','P'+m.priority+' · '+m.event+'　'+m.roles.join(' → '));
+  txt('#source','采集 '+time(Date.parse(m.at))+(m.approval?' · '+(m.decision||'待确认')+' '+m.id:''));
+  txt('#counter',m.counter);
+  txt('#prior',(m.goal||'')+(m.previous?.day?' ｜ '+m.previous.day+' 历史事件 '+m.previous.event:''));
+ }
  const box=$('#roles'),opened=new Set([...box.querySelectorAll('details[open]')].map(el=>el.id));box.replaceChildren();
  const names=['调度','行情','快讯','热度','技术','情绪','成交额','策略','风险','跟踪复盘','归档'];
  txt('#summary',a.items.length+' 个角色　'+a.running+' 个模型运行中　'+a.items.filter(x=>x.status==='排队').length+' 个排队');

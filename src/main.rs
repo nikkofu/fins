@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod agents;
 mod breadth;
+mod chief;
 mod desk;
 mod live;
 mod paper;
@@ -404,6 +405,7 @@ fn main() -> Result<()> {
     }
     match mode.as_str() {
         "validate" => validation::run(&c)?,
+        "chief" => chief::cli()?,
         "paper" => paper::run(&c)?,
         "breadth" => println!("{}", breadth::scan()?),
         "study" => println!(
@@ -506,7 +508,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate"
                     .into(),
             );
         }

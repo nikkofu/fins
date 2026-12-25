@@ -130,6 +130,8 @@ fn research(c: &Config, d: &V) -> V {
 }
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
+    data["goal"] = json!(c.goal);
+    data["validation"] = chief::validation(c);
     data["notes"] = research(c, &data);
     data["study"] = replay::study(c, &data["bars"], now());
     data["breadth"] = breadth::cached();
