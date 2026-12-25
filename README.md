@@ -136,6 +136,8 @@ state/validation-input.json 保存扶摇前复权序列、日历与获取时间�
 
 agents.toml 中 reserve_tokens 在每次模型启动前占用当日额度。收到有效回执后以真实回执置换，回执缺失时保留预留，默认示例每次 16000。已有任务仍可能超过预留。若需要按调用金额控制调度，同时设置 daily_cost_units 和 cost_per_call，单位自行统一，如分。每个启用的提供方必须有单次正数计价。启动前扣减，失败也计入。当天存在未计价的历史调用时暂停新增计费任务直到次日。这是按配置固定单价计算的准入上限，不能替代提供方的实际账单或硬消费限制。
 
+先运行 `cargo build --locked --release`，再执行 `python3 scripts/prepare_checks.py "$(./start.sh version)"`。需要 Python 3.12 以上、当前仓库的本地 Git 历史与已缓存的 Rust 依赖。若正在验收旧进程，使用 `python3 scripts/session.py status` 的 build 字段指定旧提交。脚本只从本地当前分支的可信祖先提交导出源码，离线生成独立调度测试和对应版本的页面回归文件，归档在 state/checks 下。它不会启动服务。每次更换待验版本后先准备对应检查文件。没有可验证的快照会记录失败，不会在开发目录运行测试。
+
 运行 `python3 scripts/soak.py` 在本机进行 24 小时采样，按分钟访问本机 feed，按小时运行合成数据 Chrome 回归。不会触发模型调用。使用 `python3 scripts/soak.py --report` 查看进度。仅显式添加 --sync 才会在窗口结束后通过本机 gh 把数值汇总同步到 nikkofu/fins 的 #10。state/soak.jsonl 支持中断续采，空档按实际时间记录。浏览器指标是独立无头 Chrome 进程树的 RSS 之和，可能重复计入共享页。模型 CLI 按进程组约每秒抽样，峰值随下一轮父进程采样入库。历史缓存字节数指磁盘大小。缺少观测不视作零消耗。
 
 ### Chief 事件与审核
@@ -175,7 +177,7 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 
 ### 独立后台会话
 
-在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。启动器在独立会话中托管 live 和一次采样任务。采样器带 --sync，结束后仅将聚合指标发布到 GitHub #10 和 #7。不希望发布时只用前台 `./start.sh live` 和 `python3 scripts/soak.py`。托管进程退出后等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
+在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。请先按上文准备对应版本的回归文件。启动器在独立会话中托管 live 和一次采样任务。采样器带 --sync，结束后仅将聚合指标发布到 GitHub #10 和 #7。不希望发布时只用前台 `./start.sh live` 和 `python3 scripts/soak.py`。托管进程退出后等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
 
 此方式无需修改登录项或将密钥复制到其他目录。macOS 登录任务若显示 Operation not permitted，先检查实际工作目录和启动终端的访问权限。后台会话不会在退出用户会话、重启或系统休眠期间保证运行。state/session.log 记录本机启动与退出情况，勿公开。历史验收窗口应在停止采样后分别归档，不能删除缺口来拼接连续结果。
 
@@ -213,3 +215,5 @@ uv pip install --python state/providers/bin/python -r scripts/providers.txt
 升级旧采样格式时，`python3 scripts/soak.py --report` 保留原连续性窗口。首次探测到已同步、未超期、有版本标识的进程后，另从该点启动 state/release-soak.jsonl。使用 `python3 scripts/soak.py --report --release` 单独核验。两条记录共享后续探测，不叠加时长。若从一开始就是带版本标识的新采样，直接使用原窗口即可。
 
 报告分别检查页面覆盖和真实采集截止时间。按上轮计划等待时间（最多一小时）、本轮采集耗时和两分钟容差检查间隔。缺少版本、存在混合版本、历史记录无计划等待时间或缺乏 CLI 样本均需复核。窗口结束后分别报告，GitHub 不会发布本机输入或研究明细。测试用 `python3 tests/window_test.py`，合成时钟只用于检查逻辑，不计入实际验收。
+
+每小时检查回归文件的内容校验值。测试失败后同一小时内可重试一次，初始失败仍保留，最终需要人工核查。可用 `python3 tests/fixture_test.py` 验证文件隔离和重试行为。

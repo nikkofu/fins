@@ -19,8 +19,8 @@ class Windows(unittest.TestCase):
                 return dict(online=True,ready=clock[0]>=180,late=False,build="abcdef0")
             with patch.object(soak,"log",original),patch.object(soak,"release_log",version), \
                 patch.object(soak.time,"time",lambda:clock[0]),patch.object(soak.time,"sleep",sleep), \
-                patch.object(soak,"probe",probe),patch.object(soak,"benchmark",lambda:{"browser_ok":True}), \
-                patch.object(soak,"mock_cli",lambda:True):
+                patch.object(soak,"probe",probe),patch.object(soak,"fixture",lambda _:Path(temp)),patch.object(soak,"benchmark",lambda _:{"browser_ok":True}), \
+                patch.object(soak,"mock_cli",lambda _:True):
                 soak.sample()
                 counts=tuple(len(soak.points(p)[0]) for p in (original,version))
                 self.assertEqual(counts,(1441,1441))

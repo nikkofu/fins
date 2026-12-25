@@ -1,4 +1,5 @@
 """24-hour local sampler. No provider calls. Optional aggregate Issue #10 report."""
+from prepare_checks import verified
 from coverage_report import report, points, DAY, valid_build
 import fcntl
 import json
@@ -24,8 +25,16 @@ def probe():
     except (OSError,ValueError,TypeError,KeyError):
         return dict(online=False)
 
-def benchmark():
-    p=subprocess.Popen([sys.executable,"tests/desk.py"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+def fixture(point):
+    build=point.get("build")
+    if not valid_build(build):
+        return None
+    base=root/"checks"/build
+    return base.resolve() if len(build)==12 and verified(base,build) else None
+
+
+def benchmark(base):
+    p=subprocess.Popen([sys.executable,"tests/desk.py"],cwd=base,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     peak=0
     while p.poll() is None:
         # Count only the isolated test's descendants, not personal browser windows.
@@ -40,16 +49,15 @@ def benchmark():
         time.sleep(.15)
     return dict(browser_ok=p.returncode==0,browser_kib=peak or None)
 
-def mock_cli():
-    # Only run the isolated mock scheduler. No user's configuration or live CLI.
+def mock_cli(base):
     try:
-        run=subprocess.run(["cargo","test","--locked","--offline","--quiet",
-                            "agents::simulation::isolated_scheduler","--","--exact"],
-                           env={k:v for k,v in os.environ.items() if k!="FINS_TEST_CHILD"},
-                           capture_output=True, timeout=90)
+        run=subprocess.run([str(base/"check"),"--exact","agents::simulation::isolated_scheduler"],
+                           cwd=base,env={k:v for k,v in os.environ.items() if k!="FINS_TEST_CHILD"},
+                           capture_output=True,timeout=45)
         return run.returncode==0 and b"1 passed" in run.stdout
     except (OSError,subprocess.TimeoutExpired):
         return False
+
 
 def publish(issue,body,start):
     key=f"fins-soak-{int(start)}-{issue}"
@@ -124,14 +132,25 @@ def sample():
                     return True
                 hour=int((point["at"]-rows[0]["at"])//3600)
                 if hour>=24:continue
-                if not any(key in r and int((r["at"]-rows[0]["at"])//3600)==hour for r in reversed(rows)):
+                # One retry within the hour; retain the first failure for audit.
+                attempts=[r for r in reversed(rows) if key in r and
+                          int((r["at"]-rows[0]["at"])//3600)==hour]
+                if not attempts or (len(attempts)==1 and not attempts[0][key]
+                                    and point["at"]-attempts[0]["at"]>=120):
                     return True
             return False
-        if needed("browser_ok"):
-            try:point.update(benchmark())
+        browser_due=needed("browser_ok")
+        cli_due=needed("mock_ok")
+        base=fixture(point) if browser_due or cli_due else None
+        if browser_due or cli_due:
+            point["check_build"]=point.get("build") if base else None
+        if browser_due and not base:
+            point.update(browser_ok=False)
+        elif browser_due:
+            try:point.update(benchmark(base))
             except (OSError,subprocess.SubprocessError):point["browser_ok"]=False
-        if needed("mock_ok"):
-            point["mock_ok"]=mock_cli()
+        if cli_due:
+            point["mock_ok"]=mock_cli(base) if base else False
         for path,rows in active.items():
             record(path,point)
             rows.append(point)
