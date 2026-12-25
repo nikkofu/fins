@@ -20,8 +20,18 @@ function listTest(){
  C.onwheel({preventDefault(){},deltaY:1});assert(count>30);
  drag=[0,end]; C.onpointermove({offsetX:10,offsetY:30,clientX:200}); drag=null;
  assert(end<150);
+ draw();assert(ind[25].rsi===50&&ind[25].upper===11);
+ setTool("trend");annotate(locate(20,40));annotate(locate(100,80));
+ const lineData=JSON.stringify(book.marks);assert(book.marks.length===1);
+ $('#bands').click();$('#ema').click();
  const saved=end,zoom=count;
  update(initial);draw();
+ assert(JSON.stringify(book.marks)===lineData);
+ $('#undo').click();assert(book.marks.length===0);
+ setTool("alarm");annotate({date:bars[90][0],price:12});
+ const q={thscode:"Y",volume:1,last_price:12,asof:Date.now()};
+ checkAlerts([q],true);checkAlerts([{...q,asof:q.asof+10}],true);
+ assert(readBook("Y").marks[0].fired===q.asof);
  assert(end===saved && count===zoom && $('#symbol').textContent==='Y');
  update({...initial,quotes:{...initial.quotes,item:[]}});draw();
  assert(!bars.length && $('#symbol').textContent==='—');
