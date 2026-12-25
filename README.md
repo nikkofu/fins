@@ -176,3 +176,5 @@ uv pip install --python state/providers/bin/python -r scripts/providers.txt
 - flow 使用 AkShare 的东方财富个股历史资金流主力净额字段，单位元。按最新有效历史日期对齐，迟到标的显示缺失。同日覆盖下降或日期倒退时保留较好缓存。服务器限流时停止同源任务，等待一小时再手动重试。该历史统计没有分钟级时效保证，不等同于扶摇客户端资金口径。
 - all 按顺序执行以上两项。查询需要将自选代码发送给对应数据源。只在手动执行时请求，遵守数据服务许可。不会传入扶摇密钥。日线、资金流和最近任务诊断保存到 state/supplement-daily.json、state/supplement-flows.csv 和 state/supplement-status.json。退出码 2 表示存在失败或降级，请检查各来源记录。下次 live 发布后页面会显示来源和日期。
 - 本地导入和在线补充并列显示，不混合求和。在线补充文件和个人授权文件均不提交 GitHub。离线模拟测试运行 `python3 tests/supplement_test.py`。
+
+若已有授权的来源文件，运行 `python3 tests/flow_import.py 文件路径` 可在隔离临时目录通过实际 Release CLI 验证金额、覆盖、拒绝重复及导入失败回滚。默认读取 state/supplement-flows.csv，仅作为日级格式兼容性测试。脚本不访问网络，不改写当前账本或资金缓存，不证明其他来源已获授权。
