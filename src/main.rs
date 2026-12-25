@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
 mod agents;
+mod breadth;
 mod desk;
 mod live;
+mod paper;
+mod records;
+mod replay;
 mod session;
+mod usage;
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
 use serde_json::{Value as V, json};
 use std::{
@@ -54,13 +59,18 @@ fn config() -> Result<Config> {
     Ok(c)
 }
 fn fetch(path: &str, key: &str) -> Result<V> {
+    records::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut child = Command::new("/usr/bin/curl")
         .env_remove("FUYAO_API_KEY")
         .args([
             "-q",
             "-sS",
             "--max-time",
-            "15",
+            if path.contains("snapshot?limit=") {
+                "45"
+            } else {
+                "15"
+            },
             "--max-filesize",
             "4194304",
             "-H",
@@ -240,7 +250,7 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     let mut plans = vec![];
     for (s, p, g, h, l, v) in valid {
         report += &format!("{s}  {p:9.2}  {g:+6.2}%   成交量 {v:.0}\n");
-        if ready && g >= c.min_gain && g <= c.max_gain && h > l && (p - l) / (h - l) >= 0.75 {
+        if ready && replay::qualifies(c, g, p, h, l) {
             plans.push(json!({"symbol":s,"trigger":h,"invalidate":l,"close":p}));
             report += &format!(
                 "  → {} 模拟观察，突破 {h} 记录信号，先跌破 {l} 则取消，收盘失效\n",
@@ -362,11 +372,30 @@ fn main() -> Result<()> {
         .create(true)
         .append(true)
         .open("state/writer.lock")?;
-    if matches!(mode.as_str(), "once" | "run" | "history" | "live") {
+    if matches!(
+        mode.as_str(),
+        "once" | "run" | "history" | "live" | "breadth"
+    ) {
         lock.try_lock()
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
+        "paper" => paper::run(&c)?,
+        "breadth" => println!("{}", breadth::scan()?),
+        "study" => println!(
+            "{}",
+            replay::study(
+                &c,
+                &serde_json::from_str(&fs::read_to_string("state/history.json")?)?,
+                now()
+            )
+        ),
+        "memory" => {
+            for entry in records::recent(env::args().nth(2).as_deref())? {
+                println!("{entry}")
+            }
+        }
+        "health" => println!("{}", records::health()?),
         "live" => live::run(&c)?,
         "history" => desk::history(&c)?,
         "desk" => desk::render()?,
@@ -453,7 +482,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper"
                     .into(),
             );
         }

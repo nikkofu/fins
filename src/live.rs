@@ -131,6 +131,8 @@ fn research(c: &Config, d: &V) -> V {
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
     data["notes"] = research(c, &data);
+    data["study"] = replay::study(c, &data["bars"], now());
+    data["breadth"] = breadth::cached();
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
     let mut lock = feed.write().unwrap();
@@ -163,8 +165,13 @@ pub fn run(c: &Config) -> Result<()> {
         .arg(format!("http://{HOST}"))
         .status();
     let mut delay = c.interval_seconds;
+    let mut last_scan = breadth::cached()["checked"].as_i64().unwrap_or_default();
     loop {
-        match cycle(c) {
+        let start = std::time::Instant::now();
+        let before = records::REQUESTS.load(std::sync::atomic::Ordering::Relaxed);
+        let result = cycle(c);
+        let success = result.is_ok();
+        match result {
             Err(e) => {
                 delay = (delay * 2).min(3600).max(c.interval_seconds);
                 publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay)
@@ -185,12 +192,29 @@ pub fn run(c: &Config) -> Result<()> {
                         status = "日线更新失败 · 使用缓存"
                     }
                 }
+                let snapshot = desk::payload()?;
+                let phase = clean(&snapshot["plan"]["phase"]);
+                if matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
+                    && t.timestamp() - last_scan >= 3600
+                    && delay >= 180
+                {
+                    last_scan = t.timestamp();
+                    pause(2);
+                    if let Err(e) = breadth::scan() {
+                        eprintln!("市场统计未更新 {e}");
+                        status = "市场统计失败 · 保留缓存"
+                    }
+                }
+                delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
                 publish(&feed, c, status, delay);
                 let snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
                 if jobs.try_send(snapshot).is_err() {
                     eprintln!("研究队列忙，跳过本轮")
                 }
             }
+        }
+        if let Err(e) = records::sample(start, success, before) {
+            eprintln!("采样失败 {e}")
         }
         pause(delay)
     }

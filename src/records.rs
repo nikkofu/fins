@@ -1,0 +1,63 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+pub static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+pub fn sample(start: std::time::Instant, ok: bool, requests: usize) -> Result<()> {
+    let rss = Command::new("/bin/ps")
+        .env_remove("FUYAO_API_KEY")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|x| String::from_utf8(x.stdout).ok()?.trim().parse::<u64>().ok());
+    let line = json!({"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("state/{}-health.jsonl", date(now())))?;
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+pub fn recent(role: Option<&str>) -> Result<Vec<V>> {
+    let mut out = vec![];
+    for n in 0..30 {
+        let day = date(now() - Duration::days(n));
+        let path = format!("state/{day}-agents.json");
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        let data: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+        for item in rows(&data["history"]).iter().rev() {
+            if role.is_none_or(|id| item["role"] == id) {
+                out.push(item.clone())
+            }
+            if out.len() == 20 {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn health() -> Result<V> {
+    use std::io::BufRead;
+    let mut points = vec![];
+    let t = now();
+    for n in [1, 0] {
+        let path = format!("state/{}-health.jsonl", date(t - Duration::days(n)));
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        for line in std::io::BufReader::new(fs::File::open(path)?).lines() {
+            let v: V = serde_json::from_str(&line?)?;
+            if v["at"]
+                .as_str()
+                .and_then(|s| s.parse::<Time>().ok())
+                .is_some_and(|x| x >= t - Duration::hours(24))
+            {
+                points.push(v)
+            }
+        }
+    }
+    let rss = || points.iter().filter_map(|v| v["rss_kib"].as_u64());
+    Ok(
+        json!({"samples":points.len(),"first":points.first().map(|v|&v["at"]),"last":points.last().map(|v|&v["at"]),"failures":points.iter().filter(|v|v["success"]==false).count(),"requests":points.iter().filter_map(|v|v["requests"].as_u64()).sum::<u64>(),"min_rss_kib":rss().min(),"max_rss_kib":rss().max()}),
+    )
+}

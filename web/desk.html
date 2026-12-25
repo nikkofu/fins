@@ -26,7 +26,7 @@ details[open]{border-color:#39505d}#budget{line-height:1.8}
 <aside><h2>自选行情</h2><div id="watch"></div><hr>
 <h2 class="row">次日观察 <b id="next"></b></h2><p id="phase"></p><div id="status"></div><hr><h2>信号核验</h2><p style="white-space:pre-line" id="notes"></p><p class="sub" id="explain"></p></aside>
 <section id="control"><h2 class="row">研究任务 <b id="summary">等待首次采集</b></h2>
-<div class="sub" id="budget"></div><div id="roles"></div></section>
+<div id="market"></div><p id="study" class="sub"></p><div class="sub" id="budget"></div><div id="roles"></div></section>
 <section><h2>市场快讯</h2><div id="news"></div></section><aside><h2>同花顺热榜 <small id="heat"></small></h2><div id="hot"></div></aside></main>
 <footer>扶摇数据 · 上海时间 · <span id="due">本地快照</span><span>仅供研究　/　无订单接口</span></footer>
 <script>
@@ -44,7 +44,10 @@ function showAgents(a){
  const box=$('#roles'),opened=new Set([...box.querySelectorAll('details[open]')].map(el=>el.id));box.replaceChildren();
  const names=['调度','行情','快讯','热度','技术','情绪','成交额','策略','风险','跟踪复盘','归档'];
  txt('#summary',a.items.length+' 个角色　'+a.running+' 个模型运行中　'+a.items.filter(x=>x.status==='排队').length+' 个排队');
- txt('#budget','今日已预留调用 '+a.calls+' / '+a.budget+'　并发上限 '+a.limit+'　Token 用量未知　·　任务快照 '+a.captured.slice(0,19).replace('T',' ')+'　·　点开查看依据与结果');
+ txt('#budget','今日已预留调用 '+a.calls+' / '+a.budget+'　并发上限 '+a.limit+'　已知 token '+(a.tokens??0)+' / '+(a.tokenLimit??'未设限')+'　有回执 '+(a.known??0)+' / '+a.calls+'　·　任务快照 '+a.captured.slice(0,19).replace('T',' ')+'　·　点开查看依据与结果');
+ const warn=a.calls>=a.budget*.8||(a.tokenLimit!=null&&a.tokens>=a.tokenLimit*.8);
+ $('#budget').style.color=warn?'#fac774':'';
+ if(warn)$('#budget').append(' · 调用或已知 token 已达预算的 80%');
  a.items.forEach((x,i)=>{
  const el=add(box,'details','');el.id='role-'+x.name;el.open=opened.has(el.id);
  const title=add(el,'summary',names[i]+' · '+x.name);
@@ -52,7 +55,9 @@ function showAgents(a){
  if(x.last&&!x.last.ok)status.style.color='#ff8282';
  add(el,'p',x.note||'暂无数据');
  if(x.provider!=='rust')add(el,'small',(x.model||'默认模型')+' · '+(x.thinking||'默认推理')+' · TTL '+x.ttl+'s · 超时 '+x.timeout+'s');
- if(x.last){add(el,'p',x.last.answer);add(el,'small',time(x.last.at*1000)+' · '+x.last.ms+'ms · 当时依据 '+x.last.input)}
+ if(x.last){add(el,'p',x.last.answer);
+ const u=x.last.usage;add(el,'p',u?'输入 '+u.input+' · 缓存读取 '+u.cached+' · 输出 '+u.output+' · 合计 '+u.total:'Token 未知');
+ add(el,'small',time(x.last.at*1000)+' · '+x.last.ms+'ms · 当时依据 '+x.last.input)}
  });
 }
 function update(D){
@@ -62,6 +67,11 @@ function update(D){
  if(!D.quotes)return;
  const Q=D.quotes.item,P=D.plan,selected=$('#symbol').textContent,anchor=end<bars.length?bars[end-1]?.[0]:null;
  for(const id of ['#news','#hot','#watch'])$(id).replaceChildren();
+ const st=D.study,b=D.breadth;
+ txt('#study',st?.eligible?'历史观察 '+st.start+' – '+st.end+'　有效 '+st.eligible+' 日 · 信号 '+st.signals+'　仅突破 '+st.breakout+'　仅失效 '+st.invalid+'　双触及 '+st.both+'　未触及 '+st.neither+'　缺失 '+st.missing+'　｜ 触及不代表成交或收益':'暂无可评估历史样本');
+ txt('#market',b?.total?'全市场快照 '+time(b.timestamp)+'　上涨 '+b.up+'　下跌 '+b.down+'　平盘 '+b.flat+'　排除 '+b.excluded:'全市场统计暂无完整缓存');
+ if(!D.news.length)txt('#news','快讯暂无数据');
+ if(!D.hot.length)txt('#hot','热榜暂无数据');
  showAgents(D.agents);txt('#heat',D.heatTime?time(D.heatTime):'');
 txt('#stamp','快照　'+time(D.quotes.timestamp));txt('#phase',(P.phase||'')+'　·　候选 '+P.plans.length+' 只');
 txt('#next',P.next||'待确认');txt('#explain','筛选依据为当日自选快照。日线单独更新，最后一根可能尚未收盘。');
@@ -73,10 +83,11 @@ const list=Q.map((q,i)=>{
  a.onclick=()=>{list.forEach((b,j)=>b.classList.toggle('on',i===j));txt('#symbol',q.thscode);txt('#price',fmt(q.last_price));txt('#pct',change);$('#pct').style.color=color(g);
  const plan=P.plans.find(p=>p.symbol===q.thscode);
  txt('#status',plan?'突破观察 '+plan.trigger+' · 失效 '+plan.invalidate:(P.reasons||[]).join(' · ')||'未入选次日观察');
- bars=D.bars[q.thscode]||[];
+ bars=D.bars?.[q.thscode]||[];
  txt('#notes',(D.notes?.[q.thscode]||[]).join('\n'));
  txt('#explain',bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · 末根可能未收盘':'日线待同步');
  reset(count)};return a});
+if(!Q.length){bars=[];reset(count);for(const id of ['#price','#symbol','#notes','#pct','#status'])txt(id,'—')}
 const i=Q.findIndex(q=>q.thscode===selected);
  list[Math.max(i,0)]?.click();
  if(i>=0&&anchor){const k=bars.findIndex(b=>b[0]===anchor);if(k>=0)end=Math.min(bars.length,Math.max(count,k+1))}

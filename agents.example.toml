@@ -1,6 +1,7 @@
 # 复制为 agents.toml 后按角色配置。未列出的角色始终使用内置规则。
 max_parallel = 2
 daily_calls = 12
+daily_tokens = 100000
 max_input_chars = 1000
 [limits]
 codex = 1
