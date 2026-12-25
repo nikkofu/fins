@@ -1,0 +1,27 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Local credentials
+.env*
+!/.env.example
+/secrets/
+*.pem
+*.key
+
+# Runtime data
+/state/
+/logs/
+*.log
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+/fins.toml

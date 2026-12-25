@@ -1,0 +1,80 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Fins · 研究台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090e16;color:#e4ebf8;font:14px system-ui;font-variant-numeric:tabular-nums;--line:#202b3b;--accent:#76e2cd;--muted:#90a2bc}
+header,section,aside,footer{background:#0f1622;padding:20px 24px}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding:14px 24px}strong{letter-spacing:3px;font-size:20px}i{display:inline-block;background:var(--accent);width:6px;box-shadow:9px -5px var(--accent),18px -10px var(--accent);height:12px;transform:skew(-20deg);margin:0 28px 0 4px}
+main{max-width:1750px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:1px;background:var(--line)}
+h2{font-size:14px;letter-spacing:1px;margin:0 0 16px}small,footer,.sub{color:var(--muted);font-size:12px}b{color:var(--accent)}button{font:inherit;color:var(--muted);background:transparent;border:0;border-radius:5px;padding:6px 10px;cursor:pointer}
+button:hover,.on{background:#1c303b;color:var(--accent)}#watch button{display:grid;grid-template-columns:1fr 1fr 1fr;width:100%;text-align:right;padding:14px 7px}#watch span:first-child{text-align:left;color:white}
+#price{font:600 26px monospace}#symbol{font-size:17px;margin-right:16px}#ohlc{font:12px monospace;color:#adbfd2;margin:18px 0 10px;min-height:16px}
+canvas{width:100%;height:clamp(330px,51vh,780px);display:block;cursor:crosshair;touch-action:pan-y}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}p{line-height:1.7;margin:9px 0}#status{border-left:3px solid var(--accent);padding:10px 13px;background:#142531;line-height:1.8;margin-top:16px}
+#news div,#hot div{display:flex;gap:16px;padding:9px 0;border-top:1px solid var(--line);align-items:baseline}#hot{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}#hot div{gap:8px}
+footer{margin-top:1px} @media(max-width:860px){main{grid-template-columns:1fr}section,aside{padding:16px}header{padding:13px}#symbol{display:block}canvas{height:355px}}
+</style>
+<header><strong><i></i>FINS</strong><span>沪深北 · 研究台</span><small id="stamp"></small></header>
+<main><section><div class="row"><div><span id="symbol"></span><span id="price"></span>　<span id="pct"></span></div><div id="ranges"></div></div>
+<div id="ohlc"></div><canvas aria-label="日线与成交量"></canvas>
+<div class="row sub"><span>日 K · 不复权　<span style="color:#fac774">━ MA5</span>　<span style="color:#a99afa">━ MA20</span></span><span>滚轮缩放 · 拖动回看 · 双击复位</span></div></section>
+<aside><h2>自选行情</h2><div id="watch"></div><hr>
+<h2 class="row">次日观察 <b id="next"></b></h2><p id="phase"></p><div id="status"></div><p class="sub" id="explain"></p></aside>
+<section><h2>市场快讯</h2><div id="news"></div></section><aside><h2>同花顺热榜</h2><div id="hot"></div></aside></main>
+<footer>扶摇数据 · 上海时间 · 本地快照，不自动更新<span>仅供研究　/　无订单接口</span></footer>
+<script>
+const D=/*DATA*/, $=s=>document.querySelector(s),txt=(id,v)=>$(id).textContent=v;
+const C=$('canvas'),ctx=C.getContext('2d'),Q=D.quotes.item,P=D.plan;
+function add(parent,tag,value){const el=document.createElement(tag);el.textContent=value;parent.append(el);return el}
+function time(ms){return new Date(ms+28800000).toISOString().slice(0,16).replace('T',' ')}
+const color=v=>v>0?'#ff7880':v<0?'#46d0a6':'#aab8cb',fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
+txt('#stamp','快照　'+time(D.quotes.timestamp));txt('#phase',(P.phase||'')+'　·　候选 '+P.plans.length+' 只');
+txt('#next',P.next||'待确认');txt('#explain','筛选依据为当日自选快照。日线单独更新，最后一根可能尚未收盘。');
+for(const [t,n] of D.news){let row=add($('#news'),'div','');add(row,'small',time(t).slice(11));add(row,'span',n)}
+D.hot.forEach((n,i)=>{let row=add($('#hot'),'div','');add(row,'b',String(i+1).padStart(2,'0'));add(row,'span',n)});
+let bars=[],count=90,end=0,hover,drag,pending=false;
+const choices=[30,90,180,400],buttons=choices.map(n=>{let b=add($('#ranges'),'button',n===400?'全部':n+'日');b.onclick=()=>reset(n);return b});
+function reset(n){count=n;end=bars.length;hover=null;request()}
+const list=Q.map((q,i)=>{
+ let a=add($('#watch'),'button',''),g=q.price_change_ratio_pct,change=(g>0?'+':'')+fmt(g)+'%';
+ add(a,'span',q.thscode);add(a,'span',fmt(q.last_price));add(a,'span',change).style.color=color(g);
+ a.onclick=()=>{list.forEach((b,j)=>b.classList.toggle('on',i===j));txt('#symbol',q.thscode);txt('#price',fmt(q.last_price));txt('#pct',change);$('#pct').style.color=color(g);
+ const plan=P.plans.find(p=>p.symbol===q.thscode);
+ txt('#status',plan?'突破观察 '+plan.trigger+' · 失效 '+plan.invalidate:(P.reasons||[]).join(' · ')||'未入选次日观察');
+ bars=D.bars[q.thscode]||[];reset(count)};return a});
+function request(){if(!pending){pending=true;requestAnimationFrame(draw)}}
+function draw(){
+ pending=false;buttons.forEach((b,i)=>b.classList.toggle('on',count===choices[i]));
+ const w=C.clientWidth,h=C.clientHeight,r=devicePixelRatio;
+ if(C.width!==Math.round(w*r)||C.height!==Math.round(h*r)){C.width=Math.round(w*r);C.height=Math.round(h*r)}
+ ctx.setTransform(r,0,0,r,0,0);ctx.clearRect(0,0,w,h);ctx.font='11px monospace';
+ if(!bars.length){txt('#ohlc','暂无日线，请更新 history');return}
+ let start=Math.max(0,end-count),a=bars.slice(start,end),W=w-64,H=h*.72,step=W/a.length;
+ const max=Math.max(...a.map(b=>b[2])),min=Math.min(...a.map(b=>b[3])),vol=Math.max(1,...a.map(b=>b[5]));
+ const x=i=>(i+.5)*step,y=p=>12+(max-p)*(H-24)/(max-min||1);
+ function line(x1,y1,x2,y2,c){ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()}
+ function label(t,x,y,c='#8497b2'){ctx.fillStyle=c;ctx.fillText(t,x,y)}
+ for(let j=0;j<6;j++){let p=max-(max-min)*j/5;line(0,y(p),W,y(p),'#202c3b');label(fmt(p),W+8,y(p)+4)}
+ const gap=Math.ceil(85/step);
+ a.forEach(([t,o,hi,lo,c,v],i)=>{
+ let col=color(c-o),bw=Math.max(1,step*.65),left=x(i)-bw/2;
+ if(i%gap===0){line(x(i),0,x(i),h-24,'#192332');label(time(t).slice(5,10),Math.max(0,x(i)-15),h-6)}
+ line(x(i),y(lo),x(i),y(hi),col);ctx.fillStyle=col;ctx.fillRect(left,y(Math.max(o,c)),bw,Math.max(1,Math.abs(y(o)-y(c))));
+ ctx.fillStyle=col+'88';ctx.fillRect(left,h-25,bw,-v/vol*h*.17)
+ });
+ for(const n of [5,20]){
+ ctx.beginPath();ctx.strokeStyle=n===5?'#fac774':'#a99afa';
+ for(let i=0;i<a.length;i++){let k=start+i;if(k<n-1)continue;
+ let sum=0;for(let j=0;j<n;j++)sum+=bars[k-j][4];ctx.lineTo(x(i),y(sum/n))}
+ ctx.stroke()}
+ let idx=hover?Math.max(0,Math.min(a.length-1,Math.floor(hover.x/step))):a.length-1;
+ const [t,o,hi,lo,c,v]=a[idx];txt('#ohlc',time(t).slice(0,10)+'　开 '+fmt(o)+'　高 '+fmt(hi)+'　低 '+fmt(lo)+'　收 '+fmt(c)+'　量 '+v.toLocaleString());
+ if(hover){ctx.setLineDash([4,4]);line(x(idx),0,x(idx),h-22,'#90a2bc');line(0,hover.y,W,hover.y,'#90a2bc');ctx.setLineDash([])}
+}
+C.onwheel=e=>{e.preventDefault();count=Math.min(Math.max(20,bars.length),Math.max(20,Math.round(count*(e.deltaY>0?1.15:.87))));end=Math.min(bars.length,Math.max(end,count));request()};
+C.onpointerdown=e=>{C.setPointerCapture(e.pointerId);drag=[e.clientX,end]};
+C.onpointermove=e=>{hover={x:e.offsetX,y:e.offsetY};if(drag)end=Math.min(bars.length,Math.max(count,drag[1]+Math.round((drag[0]-e.clientX)*count/(C.clientWidth-64))));request()};
+C.onlostpointercapture=()=>drag=null;C.onpointerleave=()=>{hover=null;request()};C.ondblclick=()=>reset(90);
+new ResizeObserver(request).observe(C);list[0]?.click();
+</script></html>
