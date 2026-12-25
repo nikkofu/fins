@@ -3,6 +3,7 @@ mod agents;
 mod breadth;
 mod chief;
 mod desk;
+mod flows;
 mod live;
 mod paper;
 mod records;
@@ -404,6 +405,7 @@ fn main() -> Result<()> {
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
+        "flows" => flows::cli(&c)?,
         "validate" => validation::run(&c)?,
         "chief" => chief::cli()?,
         "paper" => paper::run(&c)?,
@@ -508,7 +510,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows"
                     .into(),
             );
         }

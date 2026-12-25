@@ -130,6 +130,7 @@ fn research(c: &Config, d: &V) -> V {
 }
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
+    data["flows"] = flows::snapshot(c);
     data["goal"] = json!(c.goal);
     data["validation"] = chief::validation(c);
     data["notes"] = research(c, &data);
@@ -212,7 +213,10 @@ pub fn run(c: &Config) -> Result<()> {
                 }
                 delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
                 publish(&feed, c, status, delay);
-                let snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
+                let mut snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
+                if let Some(obj) = snapshot.as_object_mut() {
+                    obj.remove("flows");
+                }
                 degraded = status != "已同步"
                     || rows(&snapshot["news"]).is_empty()
                     || rows(&snapshot["hot"]).is_empty()
