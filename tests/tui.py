@@ -1,0 +1,74 @@
+"""Run the release client on a real pseudo-terminal; no live account needed."""
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+binary=Path(__file__).resolve().parents[1]/"target/release/fins"
+day=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+fixture={"calls":1,"cache":{"market":{"provider":"fake","model":"test","answer":"PRIVATE","failure":"auth","ok":False}}}
+with tempfile.TemporaryDirectory() as tmp:
+    state=Path(tmp)/"state"
+    state.mkdir()
+    (Path(tmp)/"fins.toml").write_bytes((binary.parents[2]/"fins.example.toml").read_bytes())
+    template=(binary.parents[2]/"examples/flow_levels.csv").read_text()
+    (state/"local-flow-levels.csv").write_text(template+"test,601398.SH,2020-01-01,large,,,12345.67\n")
+
+    (state/f"{day}-agents.json").write_text(json.dumps(fixture))
+    data=subprocess.check_output([binary,"usage"],cwd=tmp)
+    assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
+    assert subprocess.check_output([binary,"usage","--json",day],cwd=tmp)==data
+    master,slave=pty.openpty()
+    before=termios.tcgetattr(slave)
+    def resize(w,h):
+        fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",h,w,0,0))
+    resize(138,28)
+    def check(key,expected):
+        if key: os.write(master,key)
+        seen=b""
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            if select.select([master],[],[],.2)[0]:
+                seen+=os.read(master,65536)
+                assert b"PRIVATE" not in seen
+                if expected.encode() in seen:return
+        raise AssertionError(expected)
+    proc=subprocess.Popen([binary,"usage","--offline"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+    try:
+        check(None,"AI 用量")
+        for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行"],1):
+            check(str(k).encode()," /   "+title)
+        check(b"5","12345.67")
+        check(b"/601398\r","1 / 3")
+        check(b"\x1b","详情   1 / 3")
+        check(b"j","▸ 000002.SZ")
+        check(b"k","12345.67")
+        check(b"2","AI 用量")
+        check(b"\r","CLI 未授权或登录已失效")
+        check(b"\r","查看逐次调用")
+        check(b"[","无法读取")
+        check(b"]","AI 用量")
+        check(b" ","已暂停")
+        check(b"?","键盘帮助")
+        resize(68,20)
+        check(b"?","AI 用量")
+        resize(46,15)
+        check(b"2","market")
+        check(b"q","\x1b[?1049l")
+        assert proc.wait(timeout=3)==0
+        assert termios.tcgetattr(slave)==before
+    finally:
+        if proc.poll() is None:proc.kill()
+        proc.wait()
+        os.close(master)
+        os.close(slave)
+print("TUI navigation, terminal restoration and JSON compatibility passed")

@@ -1,0 +1,461 @@
+//! Read-only terminal client. The collector owns the only market-data connection.
+use super::*;
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers},
+    execute, queue,
+    style::{Color, Print, ResetColor, SetForegroundColor as Ink},
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use std::{
+    io::{IsTerminal, Read, stdout},
+    net::TcpStream,
+    time::{Duration as Wait, Instant},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+mod layout;
+mod pages;
+const TABS: [&str; 7] = ["行情", "用量", "任务", "快讯", "资金", "策略", "运行"];
+const TEAL: Color = Color::Rgb {
+    r: 90,
+    g: 222,
+    b: 196,
+};
+const DIM: Color = Color::Rgb {
+    r: 142,
+    g: 161,
+    b: 188,
+};
+const GOLD: Color = Color::Rgb {
+    r: 255,
+    g: 191,
+    b: 92,
+};
+const RED: Color = Color::Rgb {
+    r: 250,
+    g: 117,
+    b: 120,
+};
+const BASE: Color = Color::Rgb {
+    r: 214,
+    g: 227,
+    b: 245,
+};
+const SERVER: &str = "127.0.0.1:17861";
+
+fn sample_progress(name: &str, path: &str) -> Option<String> {
+    use std::io::BufRead;
+    let mut first = None;
+    let mut last = None;
+    let mut minutes = std::collections::BTreeSet::new();
+    let mut errors = 0;
+    for line in std::io::BufReader::new(fs::File::open(path).ok()?)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        if let Ok(point) = serde_json::from_str::<V>(&line)
+            && let Some(at) = point["at"].as_f64()
+        {
+            let start = *first.get_or_insert(at);
+            let bucket = ((at - start) / 60.).floor() as i64;
+            if (0..1440).contains(&bucket) {
+                minutes.insert(bucket);
+            }
+            if point["online"] == false
+                || point["browser_ok"] == false
+                || point["mock_ok"] == false
+                || point["late"] == true
+            {
+                errors += 1
+            }
+            last = Some(at);
+        }
+    }
+    Some(format!(
+        "{name}窗口 · 覆盖 {} / 1440 分钟 · 异常样本 {errors} · 最近 {}",
+        minutes.len(),
+        when(&json!((last? * 1000.) as i64))
+    ))
+}
+struct Terminal;
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = execute!(stdout(), ResetColor, Show, LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+    }
+}
+fn feed(tag: &mut String) -> Result<Option<V>> {
+    let timeout = Wait::from_millis(600);
+    let mut stream = TcpStream::connect_timeout(&SERVER.parse()?, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let condition = if tag.is_empty() {
+        String::new()
+    } else {
+        format!("If-None-Match: {tag}\r\n")
+    };
+    write!(
+        stream,
+        "GET /feed HTTP/1.1\r\nHost: {SERVER}\r\nX-Fins: desk\r\n{condition}Connection: close\r\n\r\n"
+    )?;
+    let mut raw = String::new();
+    stream.take(4194304).read_to_string(&mut raw)?;
+    let (header, body) = raw.split_once("\r\n\r\n").ok_or("无响应")?;
+    if header.starts_with("HTTP/1.1 304 ") {
+        return Ok(None);
+    }
+    if !header.starts_with("HTTP/1.1 200 ") {
+        return Err("服务异常".into());
+    }
+    let data = serde_json::from_str(body)?;
+    *tag = header
+        .lines()
+        .find_map(|l| l.strip_prefix("ETag: "))
+        .unwrap_or("")
+        .to_string();
+    Ok(Some(data))
+}
+fn val(v: &V) -> String {
+    match v {
+        V::Null => "—".into(),
+        V::String(s) => s.to_owned(),
+        V::Number(n) if n.is_f64() => format!("{:.2}", n.as_f64().unwrap_or_default()),
+        _ => v.to_string(),
+    }
+}
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut line = String::new();
+    let mut n = 0;
+    for ch in s.chars().take(4096) {
+        if ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        let size = ch.width().unwrap_or(0);
+        if n + size > width && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            n = 0
+        }
+        if size <= width {
+            line.push(ch);
+            n += size
+        }
+    }
+    lines.push(line);
+    lines
+}
+fn when(v: &V) -> String {
+    stamp(v)
+        .map(|x| x.format("%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "—".into())
+}
+fn spark(data: &V, width: usize) -> String {
+    let prices: Vec<_> = rows(data)
+        .iter()
+        .rev()
+        .take(width.min(90))
+        .rev()
+        .filter_map(|v| v[4].as_f64())
+        .collect();
+    let low = prices.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = prices.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    prices
+        .iter()
+        .map(|p| {
+            levels[if low == high {
+                3
+            } else {
+                (((p - low) * 7. / (high - low)).round() as usize).min(7)
+            }]
+        })
+        .collect()
+}
+fn meter(used: u64, limit: Option<u64>) -> String {
+    let Some(l) = limit.filter(|n| *n > 0) else {
+        return format!("{used} / {}", if limit == Some(0) { "0" } else { "—" });
+    };
+    let n = (used.saturating_mul(14) / l).min(14) as usize;
+    format!("{}{}  {used} / {l}", "━".repeat(n), "┄".repeat(14 - n))
+}
+#[derive(Default)]
+struct App {
+    tab: usize,
+    index: usize,
+    scroll: usize,
+    selected_day: Option<chrono::NaiveDate>,
+    window: usize,
+    paused: bool,
+    offline: bool,
+    expanded: bool,
+    query: String,
+    editing: bool,
+    coverage: Vec<String>,
+    previous: Vec<(Color, String)>,
+    size: (u16, u16),
+    help: bool,
+    data: V,
+    usage: V,
+    health: V,
+    day: String,
+    connected: bool,
+    err: String,
+    checked: String,
+}
+#[derive(Default)]
+struct Page {
+    head: Vec<(Color, String)>,
+    list: Vec<(Color, String)>,
+    detail: Vec<String>,
+}
+impl App {
+    fn refresh(&mut self, tag: &mut String) {
+        let live = if self.offline {
+            Err("离线".into())
+        } else {
+            feed(tag)
+        };
+        match live {
+            Ok(next) => {
+                self.connected = true;
+                if let Some(d) = next {
+                    self.data = d
+                }
+            }
+            Err(_) => {
+                self.connected = false;
+                tag.clear();
+                if let Ok(d) = desk::payload() {
+                    self.data = d
+                }
+            }
+        }
+        if self.tab == 4 {
+            self.reload_flows()
+        }
+        self.checked = now().format("%H:%M:%S").to_string();
+        self.reload_day();
+        if self.tab == 6 {
+            self.reload_health()
+        }
+    }
+    fn reload_health(&mut self) {
+        self.health = records::health().unwrap_or_default();
+        self.coverage = [
+            ("连续性", "state/soak.jsonl"),
+            ("版本", "state/release-soak.jsonl"),
+        ]
+        .iter()
+        .filter_map(|(name, path)| sample_progress(name, path))
+        .collect();
+    }
+    fn reload_flows(&mut self) {
+        if let Ok(c) = config() {
+            if !self.data.is_object() {
+                self.data = json!({});
+            }
+            self.data["flows"] = flows::snapshot(&c)
+        }
+    }
+    fn reload_day(&mut self) {
+        self.day = self
+            .selected_day
+            .unwrap_or_else(|| now().date_naive())
+            .format("%Y%m%d")
+            .to_string();
+        self.err.clear();
+        self.usage = audit::terminal(&self.day).unwrap_or_else(|e| {
+            self.err = e.to_string();
+            V::Null
+        });
+    }
+}
+impl App {
+    fn jump(&mut self, tab: usize) {
+        self.tab = tab;
+        self.query.clear();
+        self.editing = false;
+        if tab == 4 {
+            self.reload_flows()
+        }
+        self.expanded = false;
+        if tab == 6 {
+            self.reload_health()
+        }
+        self.index = 0;
+        self.scroll = 0;
+        self.help = false
+    }
+}
+pub fn launch(mode: &str) -> Result<()> {
+    let mut day = date(now());
+    let mut json_mode = false;
+    let mut offline = false;
+    for opt in env::args().skip(2) {
+        if opt == "--offline" {
+            offline = true
+        } else if opt == "--json" && mode == "usage" {
+            json_mode = true
+        } else if mode == "usage" && opt.len() == 8 && opt.bytes().all(|b| b.is_ascii_digit()) {
+            day = opt
+        } else {
+            return Err("用法：usage [YYYYMMDD] [--json] 或 tui".into());
+        }
+    }
+    let tty = stdout().is_terminal() && std::io::stdin().is_terminal();
+    if mode == "usage" && (json_mode || !tty) {
+        return audit::run(&day);
+    }
+    if !tty {
+        return Err("tui 需要交互终端".into());
+    }
+    let parsed = chrono::NaiveDate::parse_from_str(&day, "%Y%m%d")?;
+    if parsed > now().date_naive() {
+        return Err("不能查询未来用量".into());
+    }
+    let mut app = App {
+        tab: usize::from(mode == "usage"),
+        offline,
+        selected_day: (parsed != now().date_naive()).then_some(parsed),
+        window: 30,
+        ..Default::default()
+    };
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        drop(Terminal);
+        hook(info)
+    }));
+    terminal::enable_raw_mode()?;
+    let _guard = Terminal;
+    execute!(stdout(), EnterAlternateScreen, Hide, Clear(ClearType::All))?;
+    let mut tag = String::new();
+    let mut next = Instant::now();
+    loop {
+        if !app.paused && Instant::now() >= next {
+            app.refresh(&mut tag);
+            next = Instant::now() + Wait::from_secs(3)
+        }
+        app.draw()?;
+        if !event::poll(if app.paused {
+            Wait::from_secs(60)
+        } else {
+            next.saturating_duration_since(Instant::now())
+        })? {
+            continue;
+        }
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind == KeyEventKind::Release {
+            continue;
+        }
+        if k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            break;
+        }
+        if app.editing {
+            match k.code {
+                Key::Enter => app.editing = false,
+                Key::Esc => {
+                    app.query.clear();
+                    app.editing = false
+                }
+                Key::Backspace => {
+                    app.query.pop();
+                }
+                Key::Char(ch) if !ch.is_control() && app.query.chars().count() < 48 => {
+                    app.query.push(ch)
+                }
+                _ => continue,
+            }
+            app.index = 0;
+            app.scroll = 0;
+            continue;
+        }
+        match k.code {
+            Key::Char('/') if app.tab < 6 && !app.help => {
+                app.editing = true;
+                app.scroll = 0
+            }
+            Key::Esc if !app.help && !app.query.is_empty() => {
+                app.query.clear();
+                app.index = 0;
+                app.scroll = 0
+            }
+            Key::Char('q') => break,
+            Key::Char('+' | '=') if app.tab == 0 => {
+                app.window = match app.window {
+                    90 => 60,
+                    60 => 30,
+                    _ => 10,
+                }
+            }
+            Key::Char('-') if app.tab == 0 => {
+                app.window = match app.window {
+                    10 => 30,
+                    30 => 60,
+                    _ => 90,
+                }
+            }
+            Key::Esc if app.help => app.help = false,
+            Key::Esc if app.expanded => {
+                app.expanded = false;
+                app.scroll = 0
+            }
+            Key::Esc => break,
+            Key::Char('?') => app.help = !app.help,
+            Key::Char('r') => app.refresh(&mut tag),
+            Key::Char(' ') => {
+                app.paused = !app.paused;
+                next = Instant::now()
+            }
+            Key::Char(ch @ '1'..='7') => app.jump(ch as usize - '1' as usize),
+            Key::Right | Key::Tab | Key::Char('l') => app.jump((app.tab + 1) % TABS.len()),
+            Key::Left | Key::BackTab | Key::Char('h') => {
+                app.jump((app.tab + TABS.len() - 1) % TABS.len())
+            }
+            Key::Down | Key::Char('j') => {
+                app.index += 1;
+                app.scroll = 0
+            }
+            Key::Up | Key::Char('k') => {
+                app.index = app.index.saturating_sub(1);
+                app.scroll = 0
+            }
+            Key::Home => {
+                app.index = 0;
+                app.scroll = 0
+            }
+            Key::End => {
+                app.index = usize::MAX;
+                app.scroll = 0
+            }
+            Key::PageDown => app.scroll = app.scroll.saturating_add(3),
+            Key::PageUp => app.scroll = app.scroll.saturating_sub(3),
+            Key::Enter => {
+                if app.tab == 1 && !app.help {
+                    app.expanded = !app.expanded
+                }
+                app.scroll = 0
+            }
+            Key::Char(ch @ ('[' | ']' | 't')) if app.tab == 1 => {
+                let current = app.selected_day.unwrap_or_else(|| now().date_naive());
+                app.selected_day = match ch {
+                    '[' => current.pred_opt(),
+                    ']' => current.succ_opt().filter(|d| *d < now().date_naive()),
+                    _ => None,
+                };
+                app.index = 0;
+                app.scroll = 0;
+                app.reload_day()
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+#[test]
+fn safe_terminal() {
+    assert_eq!(wrap("日线abc", 4), ["日线", "abc"]);
+    assert_eq!(wrap("\x1b[2J\r", 8), ["[2J"]);
+    assert_eq!(spark(&json!([[0, 1, 2, 3, 5], [0, 1, 2, 3, 5]]), 5), "▄▄")
+}

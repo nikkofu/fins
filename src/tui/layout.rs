@@ -1,0 +1,318 @@
+use super::*;
+fn pad(s: &str, w: usize) -> String {
+    let v = wrap(s, w).into_iter().next().unwrap_or_default();
+    let spaces = w.saturating_sub(v.width());
+    format!("{v}{}", " ".repeat(spaces))
+}
+impl App {
+    fn frame(&mut self, cols: u16, lines: u16) -> Vec<(Color, String)> {
+        let w = usize::from(cols.saturating_sub(2)).max(1);
+        let h = usize::from(lines);
+        let mut frame = Vec::<(Color, String)>::new();
+        let compact = w < 66 || h < 17;
+        let split =
+            (!compact && w >= 108 && !self.help && self.tab < 6).then_some(match self.tab {
+                1 => 62,
+                0 => 54,
+                4 => 54,
+                2 => 39,
+                _ => w / 2,
+            });
+        let detail_width = split.map_or(w, |n| w - n - 3);
+        let mut page = self.page(detail_width, self.index);
+        let connection = if self.paused {
+            "已暂停"
+        } else if !self.connected {
+            "离线缓存"
+        } else if self.data["due"]
+            .as_i64()
+            .is_some_and(|ms| now().timestamp_millis() > ms + 120000)
+        {
+            "采集超期"
+        } else {
+            self.data["status"].as_str().unwrap_or("已连接")
+        };
+        frame.push((
+            if connection == "已同步" {
+                TEAL
+            } else {
+                GOLD
+            },
+            format!(
+                " F I N S   /   {}    {}   {}   上海时间{}",
+                TABS[self.tab],
+                connection,
+                self.checked,
+                if self.connected && w >= 80 && !self.paused {
+                    format!("    下次采集 {}", when(&self.data["due"]))
+                } else {
+                    String::new()
+                }
+            ),
+        ));
+        let tabs = TABS
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == self.tab {
+                    format!("[{} {t}]", i + 1)
+                } else {
+                    format!(" {} {t} ", i + 1)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if compact {
+            frame.push((
+                TEAL,
+                format!(" {}/{}   ← → 翻页   ? 帮助", self.tab + 1, TABS.len()),
+            ));
+            if self.tab == 1 && !self.help && self.err.is_empty() {
+                let u = &self.usage;
+                let a = &self.data["agents"];
+                page.head = vec![
+                    (TEAL, format!("AI 用量  {}  [ ] 换日", self.day)),
+                    (
+                        BASE,
+                        format!(
+                            "调用 {}   未知回执 {}",
+                            val(&u["calls"]),
+                            val(&u["unknown_receipts"])
+                        ),
+                    ),
+                    (
+                        BASE,
+                        format!(
+                            "已知 {}   预留 {}",
+                            val(&u["recorded_tokens"]),
+                            if self.connected
+                                && self.day == date(now())
+                                && u["saved_reservation"].is_null()
+                            {
+                                val(&a["reserved"])
+                            } else {
+                                val(&u["saved_reservation"])
+                            }
+                        ),
+                    ),
+                    (DIM, "角色        CLI         调用   Token".into()),
+                ];
+                if u["token_totals_match"] != true {
+                    page.head.insert(1, (RED, "回执合计与账本不一致".into()));
+                }
+                for (x, (_, label)) in rows(&u["groups"]).iter().zip(&mut page.list) {
+                    *label = format!(
+                        "{:<10} {:<9} {:>4} {:>8}",
+                        val(&x["role"]),
+                        val(&x["provider"]),
+                        val(&x["usage"]["attempts"]),
+                        val(&x["usage"]["reported_total"])
+                    );
+                }
+            }
+            if self.tab == 0 && !self.help {
+                page.head.truncate(1);
+                page.head
+                    .push((DIM, "代码             最新       涨跌幅".into()));
+            }
+        } else {
+            frame.extend(wrap(&tabs, w).into_iter().map(|x| (TEAL, x)));
+        }
+        let total = page.list.len();
+        if !self.help {
+            let query = self.query.to_lowercase();
+            let matches: Vec<_> = page
+                .list
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, v))| {
+                    let row_match = v.to_lowercase().contains(&query);
+                    let model_match = self.tab == 1
+                        && clean(&self.usage["groups"][i]["model"])
+                            .to_lowercase()
+                            .contains(&query);
+                    (row_match || model_match).then_some(i)
+                })
+                .collect();
+            self.index = self.index.min(matches.len().saturating_sub(1));
+            if let Some(&chosen) = matches.get(self.index) {
+                page.detail = self.page(detail_width, chosen).detail;
+                page.list = matches.iter().map(|&i| page.list[i].clone()).collect();
+            } else if !query.is_empty() {
+                page.list.clear();
+                page.detail = vec!["没有匹配项，Esc 清除筛选".to_owned()];
+            }
+        }
+        frame.push((DIM, "─".repeat(w)));
+        if !self.help && (self.editing || !self.query.is_empty()) {
+            frame.push((
+                GOLD,
+                format!(
+                    " / {}{}    {} / {}   Enter 确认 · Esc 清除",
+                    self.query,
+                    if self.editing { "▏" } else { "" },
+                    page.list.len(),
+                    total
+                ),
+            ))
+        }
+        for (color, s) in page.head {
+            frame.extend(wrap(&s, w).into_iter().map(|x| (color, x)))
+        }
+        let space = h.saturating_sub(frame.len() + 1);
+        let pane = split.filter(|_| !page.list.is_empty() && !page.detail.is_empty());
+        let window = if pane.is_some() { space } else { space / 2 }
+            .max(1)
+            .min(page.list.len());
+        let first = self
+            .index
+            .saturating_sub(window / 2)
+            .min(page.list.len().saturating_sub(window));
+        if let Some(left) = pane {
+            let detail: Vec<_> = page
+                .detail
+                .iter()
+                .flat_map(|s| wrap(s, detail_width))
+                .collect();
+            let lines = space.saturating_sub(1);
+            self.scroll = self.scroll.min(detail.len().saturating_sub(lines));
+            for offset in 0..space {
+                let i = first + offset;
+                let (color, label) = match page.list.get(i) {
+                    Some((_, v)) if self.index == i => (GOLD, format!("▸ {v}")),
+                    Some((color, v)) => (*color, format!("  {v}")),
+                    None => (BASE, String::new()),
+                };
+                let value = if offset == 0 {
+                    format!(
+                        "详情   {} / {}{}",
+                        self.index + 1,
+                        page.list.len(),
+                        if detail.len() > lines {
+                            "   PgUp/Dn"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    detail
+                        .get(offset - 1 + self.scroll)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                frame.push((color, format!("{} │ {value}", pad(&label, left))));
+            }
+        } else {
+            for (i, (color, line)) in page.list.iter().enumerate().skip(first).take(window) {
+                let focus = i == self.index;
+                frame.push((
+                    if focus { GOLD } else { *color },
+                    format!("{} {line}", if focus { "▸" } else { " " }),
+                ))
+            }
+            if page.list.is_empty() && page.detail.is_empty() {
+                frame.push((DIM, "暂无记录".into()))
+            }
+            if !page.detail.is_empty() {
+                frame.push((DIM, "─".repeat(w)));
+                let detail: Vec<_> = page.detail.iter().flat_map(|s| wrap(s, w)).collect();
+                self.scroll = self.scroll.min(
+                    detail
+                        .len()
+                        .saturating_sub(h.saturating_sub(frame.len() + 1)),
+                );
+                let shown = h.saturating_sub(frame.len() + 1);
+                if shown < detail.len() && shown > 0 {
+                    let pos = frame.len() - 1;
+                    frame[pos].1 = format!(
+                        "──  详情 {}–{} / {}   PgUp PgDn",
+                        self.scroll + 1,
+                        (self.scroll + shown).min(detail.len()),
+                        detail.len()
+                    )
+                }
+                frame.extend(detail.into_iter().skip(self.scroll).map(|s| (BASE, s)));
+            }
+        }
+        frame.truncate(h.saturating_sub(1));
+        frame.resize(h.saturating_sub(1), (DIM, String::new()));
+        frame.push((
+            TEAL,
+            if w >= 76 {
+                "← → 切页  ↑ ↓ 选择  / 搜索  PgUp/Dn 详情  空格 暂停  r 刷新  ? 帮助  q 退出".into()
+            } else {
+                "Tab 切页  / 搜索  ? 帮助  q 退出".into()
+            },
+        ));
+        if w < 34 || h < 11 {
+            frame.clear();
+            frame.push((GOLD, "窗口过小".into()));
+            frame.push((BASE, "至少 36 × 11".into()));
+            frame.push((TEAL, "q 退出".into()));
+            frame.truncate(h)
+        }
+        frame
+    }
+    pub(super) fn draw(&mut self) -> Result<()> {
+        let size = terminal::size()?;
+        let w = usize::from(size.0.saturating_sub(2)).max(1);
+        let frame = self.frame(size.0, size.1);
+        let mut buf = Vec::new();
+        if size != self.size {
+            self.previous.clear();
+            self.size = size;
+            queue!(buf, Clear(ClearType::All))?
+        }
+        for (i, (color, line)) in frame.iter().enumerate() {
+            if self.previous.get(i) == frame.get(i) {
+                continue;
+            }
+            let text = wrap(line, w).into_iter().next().unwrap_or_default();
+            queue!(
+                buf,
+                MoveTo(0, i as u16),
+                Clear(ClearType::CurrentLine),
+                Ink(*color),
+                Print(text)
+            )?
+        }
+        self.previous = frame;
+        let mut out = stdout().lock();
+        out.write_all(&buf)?;
+        out.flush()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filtering_selects_correct_detail() {
+        let mut app = App {
+            tab: 2,
+            connected: true,
+            data: json!({"agents":{"items":[
+           {"name":"first","provider":"agy","note":"wrong row"},
+           {"name":"second","provider":"codex","note":"right row"}]}}),
+            query: "CODEX".into(),
+            ..Default::default()
+        };
+        for w in [56, 84, 136] {
+            let frame = app.frame(w, 25);
+            assert!(frame.iter().any(|(_, s)| s.contains("right row")));
+            assert!(!frame.iter().any(|(_, s)| s.contains("wrong row")));
+        }
+        app.query = "empty search".into();
+        assert!(
+            app.frame(120, 22)
+                .iter()
+                .any(|(_, s)| s.contains("没有匹配项"))
+        );
+    }
+    #[test]
+    fn display_width_handles_cjk() {
+        assert_eq!(pad("沪深ABC", 5), "沪深A");
+        assert_eq!(pad("净额", 6), "净额  ")
+    }
+}

@@ -1,0 +1,167 @@
+"""Aggregate numeric evidence only. Never publish raw feed values or log lines."""
+import datetime as dt
+import json
+import math
+SH = dt.timezone(dt.timedelta(hours=8))
+
+DAY = 86400
+
+
+def records(path):
+    with path.open(encoding="utf-8", errors="replace") as src:
+        for line in src:
+            if line.strip():
+                try:
+                    row = json.loads(line)
+                    yield row if isinstance(row, dict) else {}
+                except ValueError:
+                    yield {}
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def points(path):
+    if not path.exists():
+        return [], 0
+    valid, bad = [], 0
+    for item in records(path):
+        if number(item.get("at")) and isinstance(item.get("online"), bool):
+            valid.append(item)
+        else:
+            bad += 1
+    return valid, bad
+
+
+def valid_build(value):
+    return isinstance(value,str) and 7<=len(value)<=40 and all(c in "0123456789abcdef" for c in value)
+
+
+def isolated_start(samples):
+    """Pin to the very first full pair. Never slide forward after later failures."""
+    for index,p in enumerate(samples):
+        if (p.get("online") is True and p.get("ready") is True and not p.get("late")
+                and valid_build(p.get("build")) and p.get("check_build")==p.get("build")
+                and p.get("mock_ok") is True and p.get("browser_ok") is True):
+            return index
+    return None
+
+
+def report(log, *, recovery=False):
+    samples, bad = points(log)
+    if not samples:
+        return dict(samples=0, malformed=bad, verdict="pending")
+    if recovery:
+        index=isolated_start(samples)
+        if index is None:
+            return dict(samples=0, malformed=bad, verdict="pending",checks=["no_verified_pair"])
+        samples=samples[index:]
+    start = samples[0]["at"]
+    end = start + DAY
+    # Keep the first closing measurement, even when resuming after a gap.
+    done = next((i for i,p in enumerate(samples) if p["at"]>=end), None)
+    if done is not None:
+        samples = samples[:done+1]
+    last = samples[-1]["at"]
+    gaps = [b["at"]-a["at"] for a,b in zip(samples,samples[1:])]
+    # Recovery windows use whole Shanghai minute buckets so sub-second clock
+    # variance between aligned probes does not erase a real minute. Elapsed
+    # time and report completion always use the exact first measurement.
+    anchor = (start//60)*60 if recovery else start
+    def bins(width, key=None):
+        return len({int((p["at"]-anchor)//width) for p in samples
+                    if start<=p["at"]<anchor+DAY and (key is None or p.get(key) is True)})
+    elapsed = max(0,min(DAY,last-start))
+    minutes = bins(60)
+    expected = min(1440,int((last-anchor)//60)+1)
+    runs = []
+    cycle_times = []
+    first_file = dt.datetime.fromtimestamp(start, SH).strftime("%Y%m%d")
+    last_file = dt.datetime.fromtimestamp(min(last,end), SH).strftime("%Y%m%d")
+    for path in sorted(log.parent.glob("????????-health.jsonl")):
+        if not first_file <= path.name[:8] <= last_file:
+            continue
+        for row in records(path):
+            try:
+                parsed = dt.datetime.fromisoformat(row["at"])
+                if parsed.tzinfo is None:
+                    raise ValueError("missing time zone")
+                stamp = parsed.timestamp()
+            except (KeyError, ValueError, TypeError, OverflowError):
+                bad += 1
+                continue
+            if start<=stamp<=min(last,end):
+                if isinstance(row.get("success"),bool) and number(row.get("requests")):
+                    runs.append(row)
+                    cycle_times.append(stamp)
+                else:
+                    bad += 1
+    # A successful HTTP response may be an old cache. Require actual service cycles
+    # throughout the window. Account for duration of the incoming collection.
+    boundaries = [start, *cycle_times, min(last,end)]
+    cycle_gaps = [b-a for a,b in zip(boundaries,boundaries[1:])]
+    missed = 0
+    for j,gap in enumerate(cycle_gaps):
+        delay = runs[j-1].get("next_delay_s") if j else None
+        elapsed_ms = runs[j].get("elapsed_ms") if j<len(runs) else None
+        # Legacy writers do not persist their deadline. An hour is the longest
+        # normal phase interval. Mark explicit unusually long schedules for review.
+        allowed = min(3600,delay) if number(delay) else 3600
+        if gap < 0 or gap > allowed+120+(elapsed_ms/1000 if number(elapsed_ms) else 0):
+            missed += 1
+    def values(k):
+        return [r[k] for r in runs if number(r.get(k))]
+    durations = sorted(values("elapsed_ms"))
+    segments = []
+    for row in runs:
+        pid, rss = row.get("pid"), row.get("rss_kib")
+        key = (pid,row.get("build"))
+        if number(pid) and number(rss):
+            if not segments or key!=segments[-1][0]:
+                segments.append((key,[]))
+            segments[-1][1].append(rss)
+    # Historical logs with no PID must not be interpreted as a single process.
+    rss = values("rss_kib")
+    stats = dict(first_sample=int(start), last_sample=int(last), duration_s=int(elapsed), samples=len(samples), minutes=minutes,
+        minutes_expected=expected, missing_minutes=max(0,expected-minutes),
+        max_gap_s=round(max(gaps,default=0)), clock_reversals=sum(x<0 for x in gaps),
+        offline=sum(not p["online"] for p in samples), overdue=sum(bool(p.get("late")) for p in samples),
+        mock_hours=bins(3600,"mock_ok"), browser_hours=bins(3600,"browser_ok"),
+        browser_failures=sum(p.get("browser_ok") is False for p in samples),
+        mock_failures=sum(p.get("mock_ok") is False for p in samples),
+        browser_peak_kib=max((p["browser_kib"] for p in samples if number(p.get("browser_kib"))),default=None),
+        max_cycle_gap_s=round(max(cycle_gaps)),cycle_deadline_misses=missed,
+        legacy_deadlines=sum(not number(r.get("next_delay_s")) for r in runs),
+        builds=sorted({p["build"] for p in runs+samples if valid_build(p.get("build"))}),
+        unlabeled_cycles=sum(not valid_build(r.get("build")) for r in runs),
+        cycles=len(runs),failed=sum(not r["success"] for r in runs),requests=sum(values("requests")),
+        degraded=sum(r.get("degraded") is True for r in runs),
+        elapsed_p95_ms=durations[math.ceil(.95*len(durations))-1] if durations else None,
+        rss_start_kib=rss[0] if rss else None,rss_end_kib=rss[-1] if rss else None,
+        rss_peak_kib=max(rss,default=None),segments=len(segments),
+        segment_delta_kib=[v[-1]-v[0] for _,v in segments if len(v)>1],
+        history_peak_bytes=max(values("history_bytes"),default=None),
+        cli_peak_kib=max(values("cli_peak_kib"),default=None),malformed=bad)
+    issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
+              "mock_failures","failed","degraded","malformed") if stats[k]]
+    if recovery:
+        stats["unpinned_tests"]=sum(("mock_ok" in p or "browser_ok" in p)
+                            and p.get("check_build")!=samples[0]["build"] for p in samples)
+        if stats["unpinned_tests"] or any(p.get("build")!=samples[0]["build"] for p in samples):
+            issues.append("unpinned_checks")
+        if stats["max_gap_s"]>120:
+            issues.append("probe_gap")
+        if stats["segments"]!=1:
+            issues.append("process_change")
+    if len(stats["builds"])>1 or stats["unlabeled_cycles"]:
+        issues.append("version_review")
+    if stats["legacy_deadlines"] or len(durations)!=len(runs):
+        issues.append("timing_review")
+    if stats["browser_hours"]<24 or stats["mock_hours"]<24:
+        issues.append("hourly_coverage")
+    if not runs or not stats["segment_delta_kib"] or not stats["browser_peak_kib"] or not stats["cli_peak_kib"]:
+        issues.append("resource_evidence")
+    stats["verdict"] = "pending" if done is None else "review" if issues else "complete"
+    stats["checks"] = issues
+    return stats
