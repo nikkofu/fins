@@ -135,6 +135,9 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     data["validation"] = chief::validation(c);
     data["notes"] = research(c, &data);
     data["study"] = replay::study(c, &data["bars"], now());
+    if data["bars"].is_object() {
+        desk::supplement(&mut data, c)
+    }
     data["breadth"] = breadth::cached();
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);

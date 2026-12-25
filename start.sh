@@ -3,6 +3,15 @@ set -eu
 export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 umask 077
 cd "$(dirname "$0")"
+if [[ ${1:-} == supplement ]]; then
+  shift
+  unset FUYAO_API_KEY
+  if [[ ! -x state/providers/bin/python ]]; then
+    echo "请先按 README 安装可选数据源" >&2
+    exit 1
+  fi
+  exec state/providers/bin/python -I scripts/supplement.py "$@"
+fi
 if [[ -z ${FUYAO_API_KEY:-} && -f .env ]]; then
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ $line == FUYAO_API_KEY=* ]]; then

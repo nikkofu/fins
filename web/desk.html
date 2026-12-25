@@ -197,7 +197,9 @@ const list=Q.map((q,i)=>{
  txt('#notes',(D.notes?.[q.thscode]||[]).join('\n'));
  const lag=Date.parse(D.captured)-q.asof;
  const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
- txt('#explain',stamp+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
+ const source=D.dailySources?.[q.thscode];
+ const verify=source?.overlap?' · 核对 '+source.overlap+' 日（'+time(Date.parse(source.checked)).slice(5,10)+'）':'';
+ txt('#explain',stamp+'　'+(source?.label||'扶摇')+verify+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
  const flowBox=$('#flows');flowBox.replaceChildren();
  for(const f of D.flows||[]){
  add(flowBox,'hr','');
@@ -205,7 +207,7 @@ const list=Q.map((q,i)=>{
  const amount=f.values[q.thscode];
  add(flowBox,'small',f.kind+' · '+f.source+'　'+f.covered+'/'+f.total);
  add(flowBox,'p','主力净额　'+(Number.isFinite(amount)?amount.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 元':'缺失'));
- add(flowBox,'small',f.asof+(f.age_seconds==null?' · 日级，延迟未知':' · 采集时距数据 '+f.age_seconds+' 秒'))
+ add(flowBox,'small',f.asof+(f.age_seconds==null?' · 历史日级，延迟未知':' · 采集时距数据 '+f.age_seconds+' 秒'))
  }
  reset(count)};return a});
 if(!Q.length){$('#flows').replaceChildren();bars=[];currentKey='';locate=null;setTool('');reset(count);for(const id of ['#price','#symbol','#notes','#pct','#status'])txt(id,'—')}

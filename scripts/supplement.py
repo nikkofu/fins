@@ -1,0 +1,191 @@
+"""Optional, one-shot A-share daily cross-check. No credentials or LLM calls."""
+import argparse
+import csv
+import datetime as dt
+import fcntl
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from zoneinfo import ZoneInfo
+
+SH=ZoneInfo("Asia/Shanghai")
+ROOT=Path(__file__).resolve().parents[1]
+STATE=ROOT/"state"
+
+
+def atomic(path,text):
+    with tempfile.NamedTemporaryFile(dir=path.parent,mode="w",encoding="utf8",delete=False) as stream:
+        stream.write(text)
+    os.replace(stream.name,path)
+
+
+def validate_bars(rows,today):
+    by_day={}
+    for row in rows:
+        day=dt.date.fromisoformat(str(row[0]))
+        if day>=today:
+            continue
+        o,h,l,c,v=map(float,row[1:])
+        if not all(map(math.isfinite,[o,h,l,c,v])) or not (0<l<=min(o,c)<=max(o,c)<=h and v>0):
+            continue
+        if day in by_day:
+            raise ValueError("duplicate")
+        by_day[day]=[int(dt.datetime.combine(day,dt.time(),SH).timestamp()*1000),o,h,l,c,v]
+    if not by_day:
+        raise ValueError("empty")
+    return [by_day[k] for k in sorted(by_day)]
+
+
+def worker(provider,symbol,today):
+    code,market=symbol.lower().split(".")
+    start=today-dt.timedelta(days=400)
+    end=today-dt.timedelta(days=1)
+    if provider=="baostock":
+        import baostock as bs
+        if bs.login().error_code!="0":
+            raise RuntimeError("login")
+        try:
+            r=bs.query_history_k_data_plus(market+"."+code,"date,open,high,low,close,volume",
+                start_date=str(start),end_date=str(end),frequency="d",adjustflag="3")
+            rows=[]
+            while r.error_code=="0" and r.next():
+                rows.append(r.get_row_data())
+            if r.error_code!="0":
+                raise RuntimeError("incomplete")
+            return validate_bars(rows,today)
+        finally:
+            bs.logout()
+    import akshare as ak
+    if provider=="tencent":
+        frame=ak.stock_zh_a_hist_tx(symbol=market+code,start_date=str(start),end_date=str(end),adjust="")
+        return validate_bars(frame[["date","open","high","low","close","volume"]].values.tolist(),today)
+    if provider!="eastmoney":
+        raise ValueError("unsupported")
+    frame=ak.stock_fund_flow_individual_hist_em(symbol=code,market=market)
+    data={}
+    for date,value in frame[["日期","主力净流入-净额"]].values.tolist():
+        if not isinstance(date,dt.date) or date>=today or not math.isfinite(float(value)):
+            continue
+        if date in data or abs(float(value))>1e15:
+            raise ValueError("invalid")
+        data[date]=float(value)
+    return {str(d):data[d] for d in sorted(data)[-10:]}
+
+
+def request(source,symbol):
+    try:
+        result=subprocess.run([sys.executable,"-I",__file__,"--worker",source,symbol],
+             capture_output=True,text=True,timeout=40,check=True)
+        return json.loads(result.stdout.splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {"error":"timeout"}
+    except (subprocess.SubprocessError,ValueError,IndexError):
+        return {"error":"unavailable"}
+
+
+def merge_flow(series):
+    available=[max(data) for data in series.values() if data]
+    if not available:
+        return None,None
+    day=max(available)
+    out=io.StringIO()
+    writer=csv.writer(out)
+    writer.writerow(["source","thscode","asof","main_net_yuan"])
+    for symbol,data in series.items():
+        writer.writerow(["AkShare / 东方财富",symbol,day,data.get(day)])
+    return day,out.getvalue()
+
+
+def compare(bars,primary):
+    reference={b[0]:b[4] for b in primary}
+    diff=[abs(b[4]-reference[b[0]]) for b in bars if b[0] in reference]
+    return dict(overlap=len(diff),mismatches=sum(d>.010001 for d in diff),
+                last_day=str(dt.datetime.fromtimestamp(bars[-1][0]/1000,SH).date()))
+
+
+def refresh(mode,symbols):
+    checked=dt.datetime.now(SH)
+    full=STATE/"history.json"
+    primary=json.loads(full.read_text()) if full.exists() else {}
+    meta={"checked":checked.isoformat(),"days":{},"errors":[]}
+    if mode in ("daily","all"):
+        output={}
+        for symbol in symbols:
+            for source in ("tencent","baostock"):
+                response=request(source,symbol)
+                if not isinstance(response,list) or not response:
+                    meta["errors"].append([symbol,source,response.get("error","empty") if isinstance(response,dict) else "empty"])
+                    continue
+                check=compare(response,primary.get(symbol,[]))
+                age=(checked.date()-dt.date.fromisoformat(check["last_day"])).days
+                if age>10 or check["mismatches"]:
+                    meta["errors"].append([symbol,source,"stale_or_conflict"])
+                    continue
+                output[symbol]=dict(source=source,bars=response,**check)
+                meta["days"][symbol]=dict(source=source,**check)
+                break
+            time.sleep(1)
+        if output:
+            atomic(STATE/"supplement-daily.json",json.dumps(dict(checked=meta["checked"],data=output)))
+    if mode in ("flow","all"):
+        # Stop the entire source on rate limiting; never loop over failing endpoints.
+        block=STATE/"eastmoney.cooldown"
+        if block.exists() and float(block.read_text())>time.time():
+            meta["errors"].append(["eastmoney","cooldown"])
+        else:
+            series={s:{} for s in symbols}
+            for symbol in symbols:
+                value=request("eastmoney",symbol)
+                if not value or "error" in value:
+                    error=value.get("error","empty") if value else "empty"
+                    meta["errors"].append([symbol,"eastmoney",error])
+                    if error in ("Push2RateLimitError","timeout","unavailable","ConnectionError"):
+                        atomic(block,str(time.time()+3600))
+                        break
+                else:
+                    series[symbol]=value
+                time.sleep(3)
+            day,text=merge_flow(series)
+            if text:
+                path=STATE/"supplement-flows.csv"
+                old=list(csv.DictReader(path.read_text().splitlines())) if path.exists() else []
+                coverage=sum(day in data for data in series.values())
+                if old and (day<old[0]["asof"] or (day==old[0]["asof"] and coverage<sum(bool(r["main_net_yuan"]) for r in old))):
+                    meta["errors"].append(["eastmoney","kept_better_cache"])
+                else:
+                    atomic(path,text)
+                    meta["flow"]=dict(day=day,covered=coverage,total=len(symbols))
+    atomic(STATE/"supplement-status.json",json.dumps(meta))
+    return meta
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    os.environ.pop("FUYAO_API_KEY",None)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--worker",nargs=2)
+    parser.add_argument("mode",nargs="?",choices=["flow","daily","all"],default="daily")
+    args=parser.parse_args()
+    if args.worker:
+        try:
+            data=worker(*args.worker,dt.datetime.now(SH).date())
+        except Exception as exc:
+            data={"error":type(exc).__name__}
+        print(json.dumps(data,allow_nan=False))
+    else:
+        symbols=tomllib.loads((ROOT/"fins.toml").read_text())["symbols"]
+        if not 1<=len(symbols)<=20 or len(set(symbols))!=len(symbols) or not all(re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",s) for s in symbols):
+            raise SystemExit("自选代码无效")
+        with (STATE/"supplement.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            result=refresh(args.mode,symbols)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            if result["errors"]:sys.exit(2)

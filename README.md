@@ -159,3 +159,20 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。启动器在独立会话中托管 live 和一次采样任务。采样器带 --sync，结束后仅将聚合指标发布到 GitHub #10 和 #7。不希望发布时只用前台 `./start.sh live` 和 `python3 scripts/soak.py`。托管进程退出后等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
 
 此方式无需修改登录项或将密钥复制到其他目录。macOS 登录任务若显示 Operation not permitted，先检查实际工作目录和启动终端的访问权限。后台会话不会在退出用户会话、重启或系统休眠期间保证运行。state/session.log 记录本机启动与退出情况，勿公开。历史验收窗口应在停止采样后分别归档，不能删除缺口来拼接连续结果。
+
+### 可选补充数据源
+
+参考 [daily_stock_analysis](https://github.com/ZhuLinsen/daily_stock_analysis) 的按能力选择来源方式。主服务仍使用扶摇。只在需要时启动独立 Python 进程，退出后不驻留。安装需要 uv，与主服务分开。
+
+```bash
+uv venv --python 3.12 state/providers
+uv pip install --python state/providers/bin/python -r scripts/providers.txt
+./start.sh supplement daily
+./start.sh supplement flow
+./start.sh flows
+```
+
+- daily 逐只请求 AkShare 腾讯不复权日线，失败、超过 10 个自然日未更新或与现有扶摇重叠收盘价差超过 0.01 元时，尝试 BaoStock 不复权日线。只接受昨日及更早的数据。页面仅在主日线缺失或落后时整组展示可用备用序列。覆盖数为拉取时重叠的收盘价样本，无重叠时未获交叉验证。备用数据不改写主源、信号和样本外验证。主源完全中断后仍需有成功的历史快照供页面读取。
+- flow 使用 AkShare 的东方财富个股历史资金流主力净额字段，单位元。按最新有效历史日期对齐，迟到标的显示缺失。同日覆盖下降或日期倒退时保留较好缓存。服务器限流时停止同源任务，等待一小时再手动重试。该历史统计没有分钟级时效保证，不等同于扶摇客户端资金口径。
+- all 按顺序执行以上两项。查询需要将自选代码发送给对应数据源。只在手动执行时请求，遵守数据服务许可。不会传入扶摇密钥。日线、资金流和最近任务诊断保存到 state/supplement-daily.json、state/supplement-flows.csv 和 state/supplement-status.json。退出码 2 表示存在失败或降级，请检查各来源记录。下次 live 发布后页面会显示来源和日期。
+- 本地导入和在线补充并列显示，不混合求和。在线补充文件和个人授权文件均不提交 GitHub。离线模拟测试运行 `python3 tests/supplement_test.py`。

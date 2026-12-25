@@ -96,3 +96,73 @@ fn bars_reject_invalid_ranges_and_sort_unique_dates() {
     let bars = compact(&json!({"item":[row(3,7),row(1,6),row(1,6),row(2,5)]}));
     assert_eq!(bars.iter().map(|b| b[0]).collect::<Vec<_>>(), vec![1., 3.]);
 }
+
+fn last_date(series: &V) -> Option<Time> {
+    let ms = rows(series).last()?[0].as_f64()?;
+    stamp(&json!(ms as i64))
+}
+
+// Route entire unadjusted series, never splice prices from different providers.
+pub fn supplement(data: &mut V, c: &Config) {
+    let extra: V = fs::read_to_string("state/supplement-daily.json")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    for s in &c.symbols {
+        let alt = &extra["data"][s];
+        let primary = &data["bars"][s];
+        let mut source = if last_date(primary).is_some() {
+            "扶摇"
+        } else {
+            "日线缺失"
+        }
+        .to_string();
+        if use_backup(primary, alt, now()) {
+            data["bars"][s] = alt["bars"].clone();
+            source = format!(
+                "{} · 备用日线",
+                if alt["source"] == "tencent" {
+                    "腾讯"
+                } else {
+                    "BaoStock"
+                }
+            );
+        }
+        data["dailySources"][s] =
+            json!({"label":source,"overlap":alt["overlap"],"checked":extra["checked"]});
+    }
+}
+fn use_backup(primary: &V, alt: &V, t: Time) -> bool {
+    let Some(end) = last_date(&alt["bars"]) else {
+        return false;
+    };
+    if !matches!(alt["source"].as_str(), Some("tencent" | "baostock"))
+        || alt["mismatches"] != 0
+        || end.date_naive() >= t.date_naive()
+        || end < t - Duration::days(11)
+        || last_date(primary).is_some_and(|d| d >= end)
+    {
+        return false;
+    }
+    let mut previous = 0.;
+    for row in rows(&alt["bars"]) {
+        let Ok([ts, o, h, l, p, v]) = serde_json::from_value::<[f64; 6]>(row.clone()) else {
+            return false;
+        };
+        if ts <= previous || l <= 0. || o.min(p) < l || o.max(p) > h || v <= 0. {
+            return false;
+        }
+        previous = ts;
+    }
+    true
+}
+#[test]
+fn routes() {
+    let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
+    let mut alt = json!({"source":"tencent","mismatches":0,"bars":[[(t-Duration::days(1)).timestamp_millis(),1,3,1,2,10]]});
+    assert!(use_backup(&V::Null, &alt, t));
+    assert!(!use_backup(&alt["bars"], &alt, t));
+    assert!(!use_backup(&V::Null, &alt, t + Duration::days(12)));
+    alt["mismatches"] = json!(1);
+    assert!(!use_backup(&V::Null, &alt, t));
+}
