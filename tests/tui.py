@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     before=termios.tcgetattr(slave)
     def resize(w,h):
         fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",h,w,0,0))
-    resize(108,28)
+    resize(138,28)
     def check(key,expected):
         if key: os.write(master,key)
         seen=b""
@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行"],1):
             check(str(k).encode()," /   "+title)
         check(b"5","12345.67")
+        check(b"/601398\r","1 / 3")
+        check(b"\x1b","详情   1 / 3")
         check(b"j","▸ 000002.SZ")
         check(b"k","12345.67")
         check(b"2","AI 用量")
