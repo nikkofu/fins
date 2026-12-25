@@ -45,10 +45,12 @@ def status():
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=3) as resp:
             feed=json.load(resp)
         service=feed.get("status","unknown")
+        build=feed.get("build","unverified")
     except (OSError,ValueError):
         service="unreachable"
+        build=None
     print(json.dumps(dict(supervisor=supervisor_pid(),feed=service,
-          writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
+          build=build,writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
           ensure_ascii=False))
 
 

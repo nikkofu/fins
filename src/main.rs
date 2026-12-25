@@ -387,6 +387,10 @@ fn cycle(c: &Config) -> Result<(String, u64)> {
 }
 fn main() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or("demo".into());
+    if mode == "version" {
+        println!("{}", env!("FINS_BUILD"));
+        return Ok(());
+    }
     let c = config()?;
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;

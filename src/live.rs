@@ -131,6 +131,7 @@ fn research(c: &Config, d: &V) -> V {
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
     data["flows"] = flows::snapshot(c);
+    data["build"] = json!(env!("FINS_BUILD"));
     data["goal"] = json!(c.goal);
     data["validation"] = chief::validation(c);
     data["notes"] = research(c, &data);
@@ -231,7 +232,7 @@ pub fn run(c: &Config) -> Result<()> {
                 jobs.replace(Some(snapshot))?;
             }
         }
-        if let Err(e) = records::sample(start, success, degraded, before) {
+        if let Err(e) = records::sample(start, success, degraded, before, delay) {
             eprintln!("采样失败 {e}")
         }
         let deadline = now().timestamp() + delay as i64;

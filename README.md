@@ -186,3 +186,11 @@ uv pip install --python state/providers/bin/python -r scripts/providers.txt
 - 启动前写入 pending，完成后在同一次原子保存中将预留明细转入 history。unfinished 是没有完成记录的预留，可能正在运行或曾被中断。旧账本无法分组的次数单列 unassigned_calls。
 - reported_total 只合计实际回执，未知值为 null。缓存读取可能已包含在输入中，不再直接相加。unknown_receipts 包含失败、尚未完成及没有用量回执的调用。saved_reservation 是已落盘预留，旧版缺失时不推算为实际用量。
 - token_totals_match 只核对有回执的累计数与已保存计数，不代表每次调用都有完整回执。回执合计不符时命令以非零状态退出。标记 superseded 的迟到任务仍按实际回执计入。
+
+### 版本与连续性复核
+
+`./start.sh version` 输出已编译的源码提交标识。构建时无法识别 Git 提交或编译输入尚未提交时，标为 unverified。用 `python3 scripts/session.py status` 对照运行中的服务版本，编译新版不代表当前进程已更换。
+
+升级旧采样格式时，`python3 scripts/soak.py --report` 保留原连续性窗口。首次探测到已同步、未超期、有版本标识的进程后，另从该点启动 state/release-soak.jsonl。使用 `python3 scripts/soak.py --report --release` 单独核验。两条记录共享后续探测，不叠加时长。若从一开始就是带版本标识的新采样，直接使用原窗口即可。
+
+报告分别检查页面覆盖和真实采集截止时间。按上轮计划等待时间（最多一小时）、本轮采集耗时和两分钟容差检查间隔。缺少版本、存在混合版本、历史记录无计划等待时间或缺乏 CLI 样本均需复核。窗口结束后分别报告，GitHub 不会发布本机输入或研究明细。测试用 `python3 tests/window_test.py`，合成时钟只用于检查逻辑，不计入实际验收。

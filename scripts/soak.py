@@ -1,5 +1,5 @@
 """24-hour local sampler. No provider calls. Optional aggregate Issue #10 report."""
-from coverage_report import report, points, DAY
+from coverage_report import report, points, DAY, valid_build
 import fcntl
 import json
 import os
@@ -20,7 +20,7 @@ def probe():
         request = urllib.request.Request("http://127.0.0.1:17861/feed",headers={"X-Fins":"desk"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=5) as r:
             data=json.load(r)
-        return dict(online=True,bytes=int(r.headers["Content-Length"]),late=time.time()*1000>data.get("due",0)+120000)
+        return dict(online=True,build=data.get("build"),ready=data.get("status")=="已同步",bytes=int(r.headers["Content-Length"]),late=time.time()*1000>data.get("due",0)+120000)
     except (OSError,ValueError,TypeError,KeyError):
         return dict(online=False)
 
@@ -74,35 +74,81 @@ def publish(issue,body,start):
     raise RuntimeError(f"请恢复 gh 后运行 python3 scripts/soak.py --sync 补发 #{issue}")
 
 
+release_log=root/"release-soak.jsonl"
+
+
+def finish(path,label,sync):
+    result=report(path)
+    print(label,result,flush=True)
+    if not sync or result.get("duration_s",0)<DAY:
+        return
+    start=points(path)[0][0]["at"]
+    tag=f"{label} · 本机 24 小时采样"
+    body=tag+"。仅同步聚合指标，缺口与异常保留。\n\n```json\n"+json.dumps(result,indent=2)+"\n```"
+    publish(10,body,start)
+    publish(7,tag+"已结束，完整报告见 #10。"
+            f"覆盖 {result['minutes']}/1440 分钟，最大间隔 {result['max_gap_s']} 秒，"
+            f"离线 {result['offline']} 次，浏览器通过 {result['browser_hours']} 个小时，"
+            f"模拟调度通过 {result['mock_hours']} 个小时。"
+            f"核验状态 {result['verdict']}。",start)
+
+
+def record(path,point):
+    with path.open("a") as f:
+        print(json.dumps(point),file=f)
+
+
+def can_start(point):
+    return (point.get("online") and point.get("ready") and not point.get("late")
+            and valid_build(point.get("build")))
+
+
+def sample():
+    original,_=points(log)
+    release,_=points(release_log)
+    # During an upgrade, retain the original series and independently assess the first
+    # versioned service. Never move either start forward to erase a failed probe.
+    windows={log:original}
+    if release or (original and not valid_build(original[0].get("build"))):
+        windows[release_log]=release
+    while True:
+        pending={path:rows for path,rows in windows.items() if not rows or rows[-1]["at"]-rows[0]["at"]<DAY}
+        if not pending or (log not in pending and release_log in pending and not pending[release_log]):
+            return windows
+        point=dict(at=time.time(),**probe())
+        active={path:rows for path,rows in pending.items()
+                if path==log or rows or can_start(point)}
+        def needed(key):
+            for rows in active.values():
+                if not rows:
+                    return True
+                hour=int((point["at"]-rows[0]["at"])//3600)
+                if hour>=24:continue
+                if not any(key in r and int((r["at"]-rows[0]["at"])//3600)==hour for r in reversed(rows)):
+                    return True
+            return False
+        if needed("browser_ok"):
+            try:point.update(benchmark())
+            except (OSError,subprocess.SubprocessError):point["browser_ok"]=False
+        if needed("mock_ok"):
+            point["mock_ok"]=mock_cli()
+        for path,rows in active.items():
+            record(path,point)
+            rows.append(point)
+        if all(rows and rows[-1]["at"]-rows[0]["at"]>=DAY for rows in pending.values()):
+            continue
+        time.sleep(max(1,60-(time.time()-point["at"])))
+
+
 if __name__=="__main__":
     if "--report" in sys.argv:
-        print(json.dumps(report(log),indent=2))
+        print(json.dumps(report(release_log if "--release" in sys.argv else log),indent=2))
         sys.exit()
     with (root/"soak.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        previous,_=points(log)
-        started=previous[0]["at"] if previous else time.time()
-        last_browser=max((s["at"] for s in previous if 'browser_ok' in s),default=0)
-        last_mock=max((s["at"] for s in previous if "mock_ok" in s),default=0)
-        while not previous or previous[-1]["at"]<started+DAY:
-            point=dict(at=time.time(),**probe())
-            if point["at"]-last_browser>=3600:
-                try:point.update(benchmark())
-                except (OSError,subprocess.SubprocessError):point["browser_ok"]=False
-                last_browser=point["at"]
-            if point["at"]-last_mock>=3600:
-                point["mock_ok"]=mock_cli()
-                last_mock=point["at"]
-            with log.open("a") as f:print(json.dumps(point),file=f)
-            if point["at"]-started>=DAY:break
-            time.sleep(max(1,60-(time.time()-point["at"])))
-        result=report(log)
-        print(result)
-        if "--sync" in sys.argv and result["duration_s"]>=DAY:
-            body="本机 24 小时采样窗口结束。仅同步聚合指标，缺口与异常保留。\n\n```json\n"+json.dumps(result,indent=2)+"\n```"
-            publish(10,body,started)
-            publish(7,"24 小时采样已结束，完整报告见 #10。"
-                    f"覆盖 {result['minutes']}/1440 分钟，最大间隔 {result['max_gap_s']} 秒，"
-                    f"离线 {result['offline']} 次，浏览器通过 {result['browser_hours']} 个小时，"
-                    f"模拟调度通过 {result['mock_hours']} 个小时。"
-                    f"核验状态 {result['verdict']}。",started)
+        windows=sample()
+        for path,rows in windows.items():
+            if rows:
+                finish(path,"稳定版本" if path==release_log else "连续性窗口","--sync" in sys.argv)
+        if "--sync" in sys.argv:
+            (root/"soak.sent").touch()

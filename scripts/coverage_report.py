@@ -2,7 +2,7 @@
 import datetime as dt
 import json
 import math
-from pathlib import Path
+SH = dt.timezone(dt.timedelta(hours=8))
 
 DAY = 86400
 
@@ -34,6 +34,10 @@ def points(path):
     return valid, bad
 
 
+def valid_build(value):
+    return isinstance(value,str) and 7<=len(value)<=40 and all(c in "0123456789abcdef" for c in value)
+
+
 def report(log):
     samples, bad = points(log)
     if not samples:
@@ -53,27 +57,50 @@ def report(log):
     minutes = bins(60)
     expected = min(1440,int(elapsed//60)+1)
     runs = []
+    cycle_times = []
+    first_file = dt.datetime.fromtimestamp(start, SH).strftime("%Y%m%d")
+    last_file = dt.datetime.fromtimestamp(min(last,end), SH).strftime("%Y%m%d")
     for path in sorted(log.parent.glob("????????-health.jsonl")):
+        if not first_file <= path.name[:8] <= last_file:
+            continue
         for row in records(path):
             try:
-                stamp = dt.datetime.fromisoformat(row["at"]).timestamp()
+                parsed = dt.datetime.fromisoformat(row["at"])
+                if parsed.tzinfo is None:
+                    raise ValueError("missing time zone")
+                stamp = parsed.timestamp()
             except (KeyError, ValueError, TypeError, OverflowError):
                 bad += 1
                 continue
             if start<=stamp<=min(last,end):
                 if isinstance(row.get("success"),bool) and number(row.get("requests")):
                     runs.append(row)
+                    cycle_times.append(stamp)
                 else:
                     bad += 1
+    # A successful HTTP response may be an old cache. Require actual service cycles
+    # throughout the window. Account for duration of the incoming collection.
+    boundaries = [start, *cycle_times, min(last,end)]
+    cycle_gaps = [b-a for a,b in zip(boundaries,boundaries[1:])]
+    missed = 0
+    for j,gap in enumerate(cycle_gaps):
+        delay = runs[j-1].get("next_delay_s") if j else None
+        elapsed_ms = runs[j].get("elapsed_ms") if j<len(runs) else None
+        # Legacy writers do not persist their deadline. An hour is the longest
+        # normal phase interval. Mark explicit unusually long schedules for review.
+        allowed = min(3600,delay) if number(delay) else 3600
+        if gap < 0 or gap > allowed+120+(elapsed_ms/1000 if number(elapsed_ms) else 0):
+            missed += 1
     def values(k):
         return [r[k] for r in runs if number(r.get(k))]
     durations = sorted(values("elapsed_ms"))
     segments = []
     for row in runs:
         pid, rss = row.get("pid"), row.get("rss_kib")
+        key = (pid,row.get("build"))
         if number(pid) and number(rss):
-            if not segments or pid!=segments[-1][0]:
-                segments.append((pid,[]))
+            if not segments or key!=segments[-1][0]:
+                segments.append((key,[]))
             segments[-1][1].append(rss)
     # Historical logs with no PID must not be interpreted as a single process.
     rss = values("rss_kib")
@@ -85,6 +112,10 @@ def report(log):
         browser_failures=sum(p.get("browser_ok") is False for p in samples),
         mock_failures=sum(p.get("mock_ok") is False for p in samples),
         browser_peak_kib=max((p["browser_kib"] for p in samples if number(p.get("browser_kib"))),default=None),
+        max_cycle_gap_s=round(max(cycle_gaps)),cycle_deadline_misses=missed,
+        legacy_deadlines=sum(not number(r.get("next_delay_s")) for r in runs),
+        builds=sorted({p["build"] for p in runs+samples if valid_build(p.get("build"))}),
+        unlabeled_cycles=sum(not valid_build(r.get("build")) for r in runs),
         cycles=len(runs),failed=sum(not r["success"] for r in runs),requests=sum(values("requests")),
         degraded=sum(r.get("degraded") is True for r in runs),
         elapsed_p95_ms=durations[math.ceil(.95*len(durations))-1] if durations else None,
@@ -93,8 +124,12 @@ def report(log):
         segment_delta_kib=[v[-1]-v[0] for _,v in segments if len(v)>1],
         history_peak_bytes=max(values("history_bytes"),default=None),
         cli_peak_kib=max(values("cli_peak_kib"),default=None),malformed=bad)
-    issues = [k for k in ("missing_minutes","clock_reversals","offline","overdue","browser_failures",
+    issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
+    if len(stats["builds"])>1 or stats["unlabeled_cycles"]:
+        issues.append("version_review")
+    if stats["legacy_deadlines"] or len(durations)!=len(runs):
+        issues.append("timing_review")
     if stats["browser_hours"]<24 or stats["mock_hours"]<24:
         issues.append("hourly_coverage")
     if not runs or not stats["segment_delta_kib"] or not stats["browser_peak_kib"] or not stats["cli_peak_kib"]:
