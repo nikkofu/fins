@@ -142,8 +142,8 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
     let mut lock = feed.write().unwrap();
-    if let Ok(old) = serde_json::from_str::<V>(&lock) {
-        data["agents"] = old["agents"].clone()
+    if status.starts_with("采集失败") {
+        data["agents"] = json!({"error":"采集失败，待执行研究已撤销"})
     }
     *lock = data.to_string();
 }
@@ -154,7 +154,10 @@ pub fn run(c: &Config) -> Result<()> {
     let channel = feed.clone();
     let jobs = agents::start(c.auto_review, move |board| {
         let mut lock = channel.write().unwrap();
-        if let Ok(mut current) = serde_json::from_str::<V>(&lock) {
+        if let Ok(mut current) = serde_json::from_str::<V>(&lock)
+            && current["captured"] == board["captured"]
+            && !clean(&current["status"]).starts_with("采集失败")
+        {
             current["agents"] = board;
             *lock = current.to_string()
         }
@@ -177,6 +180,7 @@ pub fn run(c: &Config) -> Result<()> {
     loop {
         let start = std::time::Instant::now();
         let before = records::REQUESTS.load(std::sync::atomic::Ordering::Relaxed);
+        jobs.replace(None)?;
         let result = cycle(c);
         let success = result.is_ok();
         let mut degraded = false;
@@ -224,10 +228,7 @@ pub fn run(c: &Config) -> Result<()> {
                     || rows(&snapshot["news"]).is_empty()
                     || rows(&snapshot["hot"]).is_empty()
                     || snapshot["plan"]["next"].is_null();
-                if jobs.try_send(snapshot).is_err() {
-                    degraded = true;
-                    eprintln!("研究队列忙，跳过本轮")
-                }
+                jobs.replace(Some(snapshot))?;
             }
         }
         if let Err(e) = records::sample(start, success, degraded, before) {

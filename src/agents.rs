@@ -340,19 +340,72 @@ fn cached(entry: &V, r: &Route, t: i64) -> bool {
             .as_i64()
             .is_some_and(|a| t >= a && t - a < r.ttl)
 }
-pub fn start(legacy: bool, display: impl Fn(V) + Send + 'static) -> Result<mpsc::SyncSender<V>> {
+use std::sync::{Arc, Mutex};
+#[derive(Default)]
+struct Pending {
+    version: u64,
+    data: Option<V>,
+}
+#[derive(Clone)]
+pub struct Scheduler {
+    slot: Arc<Mutex<Pending>>,
+    wake: mpsc::SyncSender<()>,
+}
+impl Scheduler {
+    pub fn replace(&self, data: Option<V>) -> Result<()> {
+        let mut pending = self.slot.lock().unwrap();
+        pending.version = pending.version.wrapping_add(1);
+        pending.data = data;
+        if pending.data.is_some()
+            && let Err(mpsc::TrySendError::Disconnected(_)) = self.wake.try_send(())
+        {
+            return Err("研究调度器已停止".into());
+        }
+        Ok(())
+    }
+}
+fn current(d: &V, t: Time) -> bool {
+    d["plan"]["day"] == date(t)
+        && d["due"]
+            .as_i64()
+            .is_some_and(|ms| ms > t.timestamp_millis())
+}
+pub fn start(legacy: bool, display: impl Fn(V) + Send + 'static) -> Result<Scheduler> {
     let s = settings(legacy)?;
-    let (tx, rx) = mpsc::sync_channel::<V>(1);
+    let (wake, rx) = mpsc::sync_channel(1);
+    let slot = Arc::new(Mutex::new(Pending::default()));
+    let scheduler = Scheduler {
+        slot: slot.clone(),
+        wake,
+    };
     thread::spawn(move || {
-        for data in rx {
-            if let Err(e) = dispatch(&s, &data, &display) {
-                display(json!({"error":e.to_string()}))
+        for () in rx {
+            let (version, data) = {
+                let mut pending = slot.lock().unwrap();
+                (pending.version, pending.data.take())
+            };
+            let Some(data) = data else { continue };
+            let valid = || slot.lock().unwrap().version == version && current(&data, now());
+            let emit = |v| {
+                if valid() {
+                    display(v)
+                }
+            };
+            if let Err(e) = dispatch_if(&s, &data, &emit, &valid) {
+                emit(json!({"error":e.to_string(),"captured":data["captured"]}))
             }
         }
     });
-    Ok(tx)
+    Ok(scheduler)
 }
+#[cfg(test)]
 fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
+    dispatch_if(s, d, display, &|| true)
+}
+fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> bool) -> Result<()> {
+    if !valid() {
+        return Ok(());
+    }
     let day = date(now());
     if d["plan"]["day"] != day {
         return Err("过期任务已丢弃".into());
@@ -382,6 +435,9 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
     let mut cost = state["cost"].as_u64().unwrap_or(0);
     let unknown_cost = state["priced"].as_u64().unwrap_or(0) < calls;
     let mut board = json!({"cost":cost,"costLimit":s.daily_cost_units,"reserved":reserved,"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
+    if !valid() {
+        return Ok(());
+    }
     let mission = chief::record(d)?;
     board["chief"] = mission.clone();
     let mut queue = Vec::new();
@@ -479,6 +535,10 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
     let mut running = 0;
     loop {
         while running < s.max_parallel {
+            if !valid() {
+                queue.clear();
+                break;
+            }
             let Some(index) = queue.iter().position(|(_, role, r, _)| {
                 if *role == "strategy"
                     && matches!(
@@ -574,12 +634,15 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
             board["tokens"] = json!(total);
             board["known"] = json!(known);
         }
-        let entry = json!({"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
+        let accepted = valid();
+        let entry = json!({"superseded":!accepted,"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
         state["history"]
             .as_array_mut()
             .ok_or("历史记录损坏")?
             .push(json!({"role":name,"result":entry}));
-        state["cache"][name] = entry.clone();
+        if accepted {
+            state["cache"][name] = entry.clone();
+        }
         board["items"][i]["last"] = entry;
         board["items"][i]["status"] = json!(if ok { "复核完成" } else { "调用失败" });
         save(&file, &state.to_string())?;
@@ -704,6 +767,33 @@ mod simulation {
             history.borrow().last().unwrap()["items"][7]["status"],
             "人工驳回"
         );
+        // Invalidate after the first worker starts. Keep its bill, never its recommendation.
+        s.max_parallel = 1;
+        s.daily_cost_units = None;
+        s.agents.get_mut("sentiment").unwrap().model = "new-route".into();
+        s.agents.get_mut("market").unwrap().model = "new-route".into();
+        let active = std::cell::Cell::new(true);
+        dispatch_if(
+            &s,
+            &d,
+            &|board| {
+                if board["running"] == 1 {
+                    active.set(false)
+                }
+            },
+            &|| active.get(),
+        )
+        .unwrap();
+        let ledger: V = serde_json::from_str(
+            &fs::read_to_string(format!("state/{}-agents.json", date(now()))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["calls"], 4);
+        assert_eq!(
+            ledger["history"].as_array().unwrap().last().unwrap()["result"]["superseded"],
+            true
+        );
+        assert_ne!(ledger["cache"]["market"]["model"], "new-route");
         clone.timeout = 1;
         clone.model = "slow".into();
         assert_eq!(
@@ -711,4 +801,24 @@ mod simulation {
             "调用超时"
         );
     }
+}
+
+#[test]
+fn pending_latest_wins() {
+    let (wake, rx) = mpsc::sync_channel(1);
+    let queue = Scheduler {
+        slot: Arc::default(),
+        wake,
+    };
+    queue.replace(Some(json!(1))).unwrap();
+    queue.replace(Some(json!(2))).unwrap();
+    rx.try_recv().unwrap();
+    assert_eq!(queue.slot.lock().unwrap().data, Some(json!(2)));
+    assert!(rx.try_recv().is_err());
+    queue.replace(None).unwrap();
+    assert!(queue.slot.lock().unwrap().data.is_none());
+    let t = now();
+    let snapshot = json!({"plan":{"day":date(t)},"due":t.timestamp_millis()+1000});
+    assert!(current(&snapshot, t));
+    assert!(!current(&snapshot, t + Duration::seconds(1)));
 }

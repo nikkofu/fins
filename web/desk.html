@@ -45,8 +45,10 @@ let bars=[],count=90,end=0,hover,drag,pending=false;
 const choices=[30,90,180,400],buttons=choices.map(n=>{let b=add($('#ranges'),'button',n===400?'全部':n+'日');b.onclick=()=>reset(n);return b});
 function reset(n){count=n;end=bars.length;hover=null;request()}
 function showAgents(a){
- if(!a){txt('#summary',initial?'离线快照':'等待首次采集');return}
- if(a.error){txt('#summary',a.error);return}
+ if(!a||a.error){
+  $('#chief').hidden=true;$('#roles').replaceChildren();txt('#budget','');
+  txt('#summary',a?.error||(initial?'离线快照':'等待新一轮研究'));return
+ }
  const m=a.chief;
  $('#chief').hidden=!m;
  if(m){
