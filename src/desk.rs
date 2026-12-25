@@ -24,7 +24,7 @@ pub fn history(c: &Config) -> Result<()> {
     }
     save("state/history.json", &data.to_string())
 }
-fn compact(d: &V) -> Vec<[f64; 6]> {
+pub fn compact(d: &V) -> Vec<[f64; 6]> {
     let mut bars: Vec<_> = rows(&d["item"])
         .iter()
         .filter_map(|x| {

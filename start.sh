@@ -12,7 +12,7 @@ if [[ -z ${FUYAO_API_KEY:-} && -f .env ]]; then
     fi
   done < .env
 fi
-if [[ -z ${FUYAO_API_KEY:-} && ${1:-run} =~ ^(once|run|history|live|breadth)$ ]]; then
+if [[ -z ${FUYAO_API_KEY:-} && ( ${1:-run} =~ ^(once|run|history|live|breadth)$ || ( ${1:-} == validate && ${2:-} == --refresh ) ) ]]; then
   FUYAO_API_KEY=$(/usr/bin/security find-generic-password -a "$USER" -s fins-fuyao -w 2>/dev/null) || {
     echo "请在项目根目录 .env 中填写 FUYAO_API_KEY" >&2
     exit 1

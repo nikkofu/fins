@@ -8,6 +8,7 @@ mod records;
 mod replay;
 mod session;
 mod usage;
+mod validation;
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
 use serde_json::{Value as V, json};
 use std::{
@@ -380,6 +381,7 @@ fn main() -> Result<()> {
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
+        "validate" => validation::run(&c)?,
         "paper" => paper::run(&c)?,
         "breadth" => println!("{}", breadth::scan()?),
         "study" => println!(
