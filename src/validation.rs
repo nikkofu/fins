@@ -94,7 +94,7 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
         }
         let mut selected = vec![];
         for (s, a, b) in pairs {
-            if !replay::qualifies(c, (b.close / a.close - 1.) * 100., b.close, b.high, b.low) {
+            if !screen::qualifies(c, (b.close / a.close - 1.) * 100., b.close, b.high, b.low) {
                 continue;
             }
             signals += 1;

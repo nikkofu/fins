@@ -230,6 +230,7 @@ impl App {
                 }
             }
         }
+        self.load_screen();
         if self.tab == 4 {
             self.reload_flows()
         }
@@ -248,6 +249,27 @@ impl App {
         .iter()
         .filter_map(|(name, path)| sample_progress(name, path))
         .collect();
+    }
+    fn load_screen(&mut self) {
+        if !self.data["quotes"]["item"].is_array() {
+            return;
+        }
+        if !self.data["plan"]["screens"].is_array()
+            && let Ok(c) = config()
+        {
+            self.data["plan"]["screens"] = json!(screen::reasons(&c, &self.data["quotes"]));
+            self.data["plan"]["recomputed"] = json!(true);
+        }
+        let Some(day) = self.data["plan"]["day"].as_str() else {
+            return;
+        };
+        if day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()) {
+            self.data["tracking"] = fs::read_to_string(format!("state/{day}-tracking.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<V>(&s).ok())
+                .map(|track| track["plans"].clone())
+                .unwrap_or_default();
+        }
     }
     fn reload_flows(&mut self) {
         if let Ok(c) = config() {

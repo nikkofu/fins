@@ -194,12 +194,17 @@ const list=Q.map((q,i)=>{
  add(a,'span',q.thscode);add(a,'span',fmt(q.last_price));add(a,'span',change).style.color=color(g);
  a.onclick=()=>{list.forEach((b,j)=>b.classList.toggle('on',i===j));txt('#symbol',q.thscode);txt('#price',fmt(q.last_price));txt('#pct',change);$('#pct').style.color=color(g);
  const plan=P.plans.find(p=>p.symbol===q.thscode);
+ const reason=P.screens?.find(p=>p.symbol===q.thscode)?.reason;
+ const tracking=D.tracking?.find(p=>p.symbol===q.thscode);
  txt('#status',plan?'突破观察 '+plan.trigger+' · 失效 '+plan.invalidate:(P.reasons||[]).join(' · ')||'未入选次日观察');
  if(currentKey!==q.thscode){setTool('');currentKey=q.thscode;locate=null}
  book=readBook(currentKey);checkAlerts([],false);
  const [view,origin]=activeCandle(D.bars?.[q.thscode],q,D.captured,P.phase,D.status);
  bars=view;ind=indicators(bars);
- txt('#notes',(D.notes?.[q.thscode]||[]).join('\n'));
+ const evidence=reason?[reason]:[...(D.notes?.[q.thscode]||[]).slice(0,2)];
+ if(D.notes?.[q.thscode]?.[2])evidence.push(D.notes[q.thscode][2]);
+ if(tracking)evidence.push('当日跟踪 · '+(tracking.status||'等待')+' · 采样 '+(tracking.samples??'—')+' 次');
+ txt('#notes',evidence.join('\n'));
  const lag=Date.parse(D.captured)-q.asof;
  const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
  const source=D.dailySources?.[q.thscode];

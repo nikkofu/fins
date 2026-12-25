@@ -258,6 +258,14 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
     let tracked = rows(&tracking["plans"]);
     let triggered = tracked.iter().filter(|p| p["status"] == "突破").count();
     let cancelled = tracked.iter().filter(|p| p["status"] == "取消").count();
+    let missed = tracked
+        .iter()
+        .filter(|p| p["status"] == "到期无有效采样")
+        .count();
+    let no_cross = tracked
+        .iter()
+        .filter(|p| p["status"] == "到期未观察到越界")
+        .count();
     let avg = gains.iter().sum::<f64>() / count.max(1) as f64;
     let market = breadth::context(d, up, count);
     let phase = clean(&plan["phase"]);
@@ -339,7 +347,7 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
         (
             "review",
             format!(
-                "跟踪 {} · 突破 {triggered} · 取消 {cancelled}",
+                "跟踪 {} · 突破 {triggered} · 取消 {cancelled} · 到期未见越界 {no_cross} · 缺样本 {missed}",
                 tracked.len()
             ),
             !tracked.is_empty(),

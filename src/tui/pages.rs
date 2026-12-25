@@ -419,16 +419,77 @@ impl App {
                         rows(&plan["plans"]).len()
                     ),
                 ));
-                for x in rows(&plan["plans"]) {
+                let decisions = rows(&plan["screens"]);
+                let plans = rows(&plan["plans"]);
+                if !decisions.is_empty() {
+                    p.head.push((
+                        DIM,
+                        if plan["recomputed"] == true {
+                            "原计划 · 个股依据按当前设置重算"
+                        } else {
+                            "按采集时设置 · 先核验全局条件"
+                        }
+                        .into(),
+                    ));
+                }
+                for x in if decisions.is_empty() {
+                    plans
+                } else {
+                    decisions
+                } {
+                    let symbol = val(&x["symbol"]);
+                    let target = plans.iter().find(|v| v["symbol"] == x["symbol"]);
+                    let status = if target.is_some() {
+                        "候选"
+                    } else if plan["confirmed"] != true {
+                        "观察"
+                    } else {
+                        "未入选"
+                    };
                     p.list.push((
-                        BASE,
-                        format!(
-                            "{}   突破 {}   失效 {}",
-                            val(&x["symbol"]),
+                        if target.is_some() { TEAL } else { BASE },
+                        format!("{symbol:<11} {status}  {}", clean(&x["reason"])),
+                    ));
+                    if p.list.len() - 1 == selected {
+                        if let Some(pick) = target {
+                            p.detail.push(format!(
+                                "{} · 突破 {}   失效 {}   前收 {}",
+                                symbol,
+                                val(&pick["trigger"]),
+                                val(&pick["invalidate"]),
+                                val(&pick["close"])
+                            ))
+                        }
+                        if x["reason"].is_string() {
+                            p.detail
+                                .push(format!("{} · {}", symbol, clean(&x["reason"])))
+                        }
+                        if let Some(n) = x["position"].as_f64() {
+                            p.detail.push(format!(
+                                "涨跌幅 {}%   日内位置 {:.2}%",
+                                val(&x["gain"]),
+                                n * 100.
+                            ))
+                        }
+                    }
+                }
+                for x in rows(&d["tracking"]) {
+                    let symbol = clean(&x["symbol"]);
+                    let status = x["status"].as_str().unwrap_or("等待");
+                    p.list.push((GOLD, format!("{symbol:<11} 跟踪   {status}")));
+                    if p.list.len() - 1 == selected {
+                        p.detail.push(format!(
+                            "跟踪 {symbol} · {status}   有效采样 {} 次",
+                            val(&x["samples"])
+                        ));
+                        p.detail.push(format!(
+                            "突破 {}   失效 {}   首次 {}   最后 {}",
                             val(&x["trigger"]),
-                            val(&x["invalidate"])
-                        ),
-                    ))
+                            val(&x["invalidate"]),
+                            when(&x["first_asof"]),
+                            when(&x["last_asof"])
+                        ));
+                    }
                 }
                 p.detail.extend(rows(&plan["reasons"]).iter().map(val));
                 if let Some(counter) = a["chief"]["counter"].as_str() {

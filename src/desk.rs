@@ -73,6 +73,15 @@ pub fn payload() -> Result<V> {
     let mut payload =
         json!({"bars":bars,"quotes":inputs["quotes"],"plan":d["plan"],"news":news,"hot":hot});
     payload["captured"] = d["captured"].clone();
+    if let Some(day) = d["plan"]["day"]
+        .as_str()
+        .filter(|v| v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()))
+        && let Ok(raw) = fs::read_to_string(format!("state/{day}-tracking.json"))
+        && let Ok(track) = serde_json::from_str::<V>(&raw)
+    {
+        payload["tracking"] = track["plans"].clone();
+    }
+
     payload["heatTime"] = inputs["hot"]["timestamp"].clone();
     Ok(payload)
 }

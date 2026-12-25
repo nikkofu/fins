@@ -45,6 +45,7 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
         .filter(|x| x["price_change_ratio_pct"].as_f64().is_some_and(|v| v > 0.))
         .count();
     let expired = n == 0
+        || d["plan"]["open"] == false
         || q.iter().any(|x| {
             stamp(&x["asof"]).is_none_or(|s| {
                 date(s) != day

@@ -10,6 +10,7 @@ mod paper;
 mod provider;
 mod records;
 mod replay;
+mod screen;
 mod session;
 mod tui;
 mod usage;
@@ -200,17 +201,7 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     let mut valid = vec![];
     for s in &c.symbols {
         if let Some(x) = rows(&q["item"]).iter().find(|x| x["thscode"] == *s)
-            && let (Some(p), Some(g), Some(h), Some(l), Some(vol)) = (
-                x["last_price"].as_f64(),
-                x["price_change_ratio_pct"].as_f64(),
-                x["high_price"].as_f64(),
-                x["low_price"].as_f64(),
-                x["volume"].as_f64(),
-            )
-            && vol > 0.
-            && l > 0.
-            && l <= p
-            && p <= h
+            && let Some((p, g, h, l, vol)) = screen::valid_bar(x)
         {
             valid.push((s, p, g, h, l, vol))
         }
@@ -273,10 +264,14 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
             report += &format!("缺失或无效 {symbol}\n")
         }
     }
+    let screens = screen::reasons(c, q);
     let mut plans = vec![];
     for (s, p, g, h, l, v) in valid {
         report += &format!("{s}  {p:9.2}  {g:+6.2}%   成交量 {v:.0}\n");
-        if ready && replay::qualifies(c, g, p, h, l) {
+        if let Some(entry) = screens.iter().find(|v| v["symbol"] == *s) {
+            report += &format!("  {}\n", clean(&entry["reason"]));
+        }
+        if ready && screen::qualifies(c, g, p, h, l) {
             plans.push(json!({"symbol":s,"trigger":h,"invalidate":l,"close":p}));
             report += &format!(
                 "  → {} 模拟观察，突破 {h} 记录信号，先跌破 {l} 则取消，收盘失效\n",
@@ -312,7 +307,7 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     }
     Ok((
         report,
-        json!({"day":day,"next":next,"plans":plans,"confirmed":confirmed,"reasons":reasons,"delay":delay,"phase":phase}),
+        json!({"day":day,"next":next,"plans":plans,"screens":screens,"rules":screen::rules(c),"breadth":breadth,"open":open,"confirmed":confirmed,"reasons":reasons,"delay":delay,"phase":phase}),
     ))
 }
 fn demo(c: &Config, t: Time) -> V {
@@ -336,36 +331,15 @@ fn cycle(c: &Config) -> Result<(String, u64)> {
         Err(e) => return Err(e.into()),
     };
     let q = &d["quotes"];
-    if state["next"] == day
-        && stamp(&q["timestamp"]).is_some_and(|ts| session::fresh(t, ts))
-        && let Some(plans) = state["plans"].as_array_mut()
-    {
-        for p in plans {
-            if p["status"].is_null()
-                && let Some(x) = rows(&q["item"]).iter().find(|x| {
-                    x["thscode"] == p["symbol"]
-                        && stamp(&x["asof"]).is_some_and(|ts| session::fresh(t, ts))
-                        && x["volume"].as_f64().unwrap_or_default() > 0.
-                })
-                && let Some(price) = x["last_price"].as_f64().filter(|v| *v > 0.)
-            {
-                let status = if price > p["trigger"].as_f64().ok_or("计划损坏")? {
-                    "突破"
-                } else if price < p["invalidate"].as_f64().ok_or("计划损坏")? {
-                    "取消"
-                } else {
-                    "等待"
-                };
-                if status != "等待" {
-                    p["status"] = json!(status);
-                    p["observed"] = json!(t.to_string());
-                    p["price"] = json!(price)
-                }
-            }
-            report += &format!("跟踪 {p}\n")
-        }
-        save(&format!("state/{day}-tracking.json"), &state.to_string())?;
+    if screen::observe(&mut state, &d, t)? {
+        let target = state["next"].as_str().ok_or("跟踪日期缺失")?;
+        save(&format!("state/{target}-tracking.json"), &state.to_string())?;
         save("state/signals.json", &state.to_string())?;
+    }
+    if state["next"] == day {
+        for record in rows(&state["plans"]) {
+            report += &format!("跟踪 {record}\n")
+        }
     }
     if plan["confirmed"] == true {
         save("state/signals.json", &plan.to_string())?;

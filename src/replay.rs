@@ -1,9 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub fn qualifies(c: &Config, g: f64, p: f64, h: f64, l: f64) -> bool {
-    g >= c.min_gain && g <= c.max_gain && h > l && (p - l) / (h - l) >= 0.75
-}
 fn outcome(h: f64, l: f64, next: Option<&[f64; 3]>) -> usize {
     match next {
         None => 4,
@@ -56,7 +53,7 @@ pub fn study(c: &Config, bars: &V, t: Time) -> V {
         }
         for (s, [close, high, low]) in today {
             let g = ((close / prev[s][0] - 1.) * 1e8).round() / 1e6;
-            if qualifies(c, g, *close, *high, *low) {
+            if screen::qualifies(c, g, *close, *high, *low) {
                 counts[outcome(*high, *low, next.get(s))] += 1
             }
         }
