@@ -38,10 +38,25 @@ def valid_build(value):
     return isinstance(value,str) and 7<=len(value)<=40 and all(c in "0123456789abcdef" for c in value)
 
 
-def report(log):
+def isolated_start(samples):
+    """Pin to the very first full pair. Never slide forward after later failures."""
+    for index,p in enumerate(samples):
+        if (p.get("online") is True and p.get("ready") is True and not p.get("late")
+                and valid_build(p.get("build")) and p.get("check_build")==p.get("build")
+                and p.get("mock_ok") is True and p.get("browser_ok") is True):
+            return index
+    return None
+
+
+def report(log, *, recovery=False):
     samples, bad = points(log)
     if not samples:
         return dict(samples=0, malformed=bad, verdict="pending")
+    if recovery:
+        index=isolated_start(samples)
+        if index is None:
+            return dict(samples=0, malformed=bad, verdict="pending",checks=["no_verified_pair"])
+        samples=samples[index:]
     start = samples[0]["at"]
     end = start + DAY
     # Keep the first closing measurement, even when resuming after a gap.
@@ -50,12 +65,16 @@ def report(log):
         samples = samples[:done+1]
     last = samples[-1]["at"]
     gaps = [b["at"]-a["at"] for a,b in zip(samples,samples[1:])]
+    # Recovery windows use whole Shanghai minute buckets so sub-second clock
+    # variance between aligned probes does not erase a real minute. Elapsed
+    # time and report completion always use the exact first measurement.
+    anchor = (start//60)*60 if recovery else start
     def bins(width, key=None):
-        return len({int((p["at"]-start)//width) for p in samples
-                    if start<=p["at"]<end and (key is None or p.get(key) is True)})
+        return len({int((p["at"]-anchor)//width) for p in samples
+                    if start<=p["at"]<anchor+DAY and (key is None or p.get(key) is True)})
     elapsed = max(0,min(DAY,last-start))
     minutes = bins(60)
-    expected = min(1440,int(elapsed//60)+1)
+    expected = min(1440,int((last-anchor)//60)+1)
     runs = []
     cycle_times = []
     first_file = dt.datetime.fromtimestamp(start, SH).strftime("%Y%m%d")
@@ -104,7 +123,7 @@ def report(log):
             segments[-1][1].append(rss)
     # Historical logs with no PID must not be interpreted as a single process.
     rss = values("rss_kib")
-    stats = dict(duration_s=int(elapsed), samples=len(samples), minutes=minutes,
+    stats = dict(first_sample=int(start), last_sample=int(last), duration_s=int(elapsed), samples=len(samples), minutes=minutes,
         minutes_expected=expected, missing_minutes=max(0,expected-minutes),
         max_gap_s=round(max(gaps,default=0)), clock_reversals=sum(x<0 for x in gaps),
         offline=sum(not p["online"] for p in samples), overdue=sum(bool(p.get("late")) for p in samples),
@@ -126,6 +145,15 @@ def report(log):
         cli_peak_kib=max(values("cli_peak_kib"),default=None),malformed=bad)
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
+    if recovery:
+        stats["unpinned_tests"]=sum(("mock_ok" in p or "browser_ok" in p)
+                            and p.get("check_build")!=samples[0]["build"] for p in samples)
+        if stats["unpinned_tests"] or any(p.get("build")!=samples[0]["build"] for p in samples):
+            issues.append("unpinned_checks")
+        if stats["max_gap_s"]>120:
+            issues.append("probe_gap")
+        if stats["segments"]!=1:
+            issues.append("process_change")
     if len(stats["builds"])>1 or stats["unlabeled_cycles"]:
         issues.append("version_review")
     if stats["legacy_deadlines"] or len(durations)!=len(runs):

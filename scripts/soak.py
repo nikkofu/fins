@@ -1,6 +1,6 @@
 """24-hour local sampler. No provider calls. Optional aggregate Issue #10 report."""
 from prepare_checks import verified
-from coverage_report import report, points, DAY, valid_build
+from coverage_report import report, points, DAY, valid_build, isolated_start
 import fcntl
 import json
 import os
@@ -111,7 +111,7 @@ def can_start(point):
             and valid_build(point.get("build")))
 
 
-def sample():
+def sample(*, recovery=False):
     original,_=points(log)
     release,_=points(release_log)
     # During an upgrade, retain the original series and independently assess the first
@@ -119,13 +119,18 @@ def sample():
     windows={log:original}
     if release or (original and not valid_build(original[0].get("build"))):
         windows[release_log]=release
+    recovery_index=isolated_start(release) if recovery else None
     while True:
         pending={path:rows for path,rows in windows.items() if not rows or rows[-1]["at"]-rows[0]["at"]<DAY}
+        if recovery_index is not None and release[-1]["at"]-release[recovery_index]["at"]<DAY:
+            pending[release_log]=release
         if not pending or (log not in pending and release_log in pending and not pending[release_log]):
             return windows
         point=dict(at=time.time(),**probe())
         active={path:rows for path,rows in pending.items()
                 if path==log or rows or can_start(point)}
+        if recovery and recovery_index is None:
+            recovery_index=isolated_start(release)
         def needed(key):
             for rows in active.values():
                 if not rows:
@@ -137,6 +142,12 @@ def sample():
                           int((r["at"]-rows[0]["at"])//3600)==hour]
                 if not attempts or (len(attempts)==1 and not attempts[0][key]
                                     and point["at"]-attempts[0]["at"]>=120):
+                    return True
+            if recovery_index is not None and release_log in active:
+                anchor=release[recovery_index]["at"]//60*60
+                hour=int((point["at"]-anchor)//3600)
+                if hour<24 and not any(key in r and (r["at"]-anchor)//3600==hour
+                                       for r in reversed(release[recovery_index:])):
                     return True
             return False
         browser_due=needed("browser_ok")
@@ -155,7 +166,8 @@ def sample():
             record(path,point)
             rows.append(point)
         if all(rows and rows[-1]["at"]-rows[0]["at"]>=DAY for rows in pending.values()):
-            continue
+            if recovery_index is None or release[-1]["at"]-release[recovery_index]["at"]>=DAY:
+                continue
         # Sample inside the minute, not exactly at the boundary. Preserve real
         # gaps after suspend and avoid compounding scheduler jitter every hour.
         anchor=(release or original)[0]["at"]
@@ -166,11 +178,13 @@ def sample():
 
 if __name__=="__main__":
     if "--report" in sys.argv:
-        print(json.dumps(report(release_log if "--release" in sys.argv else log),indent=2))
+        recovery="--recovery" in sys.argv
+        print(json.dumps(report(release_log if "--release" in sys.argv or recovery else log,
+                                recovery=recovery),indent=2))
         sys.exit()
     with (root/"soak.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        windows=sample()
+        windows=sample(recovery="--recovery" in sys.argv or (root/"recovery-window").exists())
         for path,rows in windows.items():
             if rows:
                 finish(path,"稳定版本" if path==release_log else "连续性窗口","--sync" in sys.argv)
