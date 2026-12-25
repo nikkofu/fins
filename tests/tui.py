@@ -14,7 +14,7 @@ import time
 
 binary=Path(__file__).resolve().parents[1]/"target/release/fins"
 day=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
-fixture={"calls":1,"cache":{"market":{"provider":"fake","model":"test","answer":"PRIVATE"}}}
+fixture={"calls":1,"cache":{"market":{"provider":"fake","model":"test","answer":"PRIVATE","failure":"auth","ok":False}}}
 with tempfile.TemporaryDirectory() as tmp:
     state=Path(tmp)/"state"
     state.mkdir()
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"j","▸ 000002.SZ")
         check(b"k","12345.67")
         check(b"2","AI 用量")
-        check(b"\r","调用明细")
+        check(b"\r","CLI 未授权或登录已失效")
         check(b"\r","查看逐次调用")
         check(b"[","无法读取")
         check(b"]","AI 用量")

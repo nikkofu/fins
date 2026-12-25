@@ -131,7 +131,7 @@ pub fn terminal(day: &str) -> Result<V> {
         events.push(
             json!({"role":role,"provider":clean(&r["provider"]),"model":clean(&r["model"]),
             "time":r["started"].as_i64().or_else(||r["at"].as_i64()),"ms":r["ms"].as_u64(),
-            "pending":pending,"ok":r["ok"].as_bool(),"superseded":r["superseded"].as_bool(),
+            "pending":pending,"failure":r["failure"].as_str().and_then(provider::describe),"ok":r["ok"].as_bool(),"superseded":r["superseded"].as_bool(),
             "reserve":r["reserved_tokens"].as_u64(),"total":r["usage"]["total"].as_u64()}),
         );
     };

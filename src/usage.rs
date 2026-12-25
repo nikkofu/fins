@@ -19,10 +19,9 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
         let tokens = &p["tokens"];
         let (input, output, cache, total) = match provider {
             "agy" => {
-                if v["status"] != "SUCCESS" {
-                    return Err("AGY 未成功完成".into());
+                if v["status"] == "SUCCESS" {
+                    answer = clean_text(&v["response"])
                 }
-                answer = clean_text(&v["response"]);
                 (
                     &u["input_tokens"],
                     &u["output_tokens"],
@@ -44,9 +43,13 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
                 let total = ["input", "output", "reasoning"]
                     .iter()
                     .map(|k| tokens[*k].as_u64().unwrap_or(0))
-                    .sum::<u64>()
-                    + tokens["cache"]["read"].as_u64().unwrap_or(0)
-                    + tokens["cache"]["write"].as_u64().unwrap_or(0);
+                    .chain(
+                        ["read", "write"]
+                            .iter()
+                            .map(|k| tokens["cache"][*k].as_u64().unwrap_or(0)),
+                    )
+                    .try_fold(0u64, u64::checked_add)
+                    .ok_or("用量溢出")?;
                 (
                     &tokens["input"],
                     &tokens["output"],
@@ -59,10 +62,17 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
         if let (Some(i), Some(o)) = (input.as_u64(), output.as_u64()) {
             known = true;
             cache_known &= cache.is_u64();
-            totals[0] += i;
-            totals[1] += o;
-            totals[2] += cache.as_u64().unwrap_or(0);
-            totals[3] += total.unwrap_or(i + o);
+            let minimum = i.checked_add(o).ok_or("用量溢出")?;
+            if total.is_some_and(|n| n < minimum) {
+                complete = false
+            }
+            for (sum, n) in
+                totals
+                    .iter_mut()
+                    .zip([i, o, cache.as_u64().unwrap_or(0), total.unwrap_or(minimum)])
+            {
+                *sum = sum.checked_add(n).ok_or("用量溢出")?
+            }
         } else {
             complete = false;
         }
@@ -105,4 +115,15 @@ fn incomplete_receipt() {
     )
     .unwrap();
     assert!(u.is_null());
+}
+
+#[test]
+fn inconsistent_and_extreme_usage() {
+    let (_, u) = parse(
+        "agy",
+        r#"{"status":"SUCCESS","usage":{"input_tokens":15,"output_tokens":3,"total_tokens":1}}"#,
+    )
+    .unwrap();
+    assert!(u.is_null());
+    assert!(parse("codex",r#"{"type":"turn.completed","usage":{"input_tokens":18446744073709551615,"output_tokens":1}}"#).is_err());
 }

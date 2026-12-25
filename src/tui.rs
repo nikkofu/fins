@@ -409,7 +409,13 @@ impl App {
                                     val(&item["ms"]),
                                     val(&item["total"]),
                                     val(&item["reserve"])
-                                ))
+                                ));
+                                if item["ok"] == false {
+                                    p.detail.push(format!(
+                                        "  ↳ {}",
+                                        item["failure"].as_str().unwrap_or("未记录具体原因")
+                                    ));
+                                }
                             }
                             continue;
                         }

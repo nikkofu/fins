@@ -7,6 +7,7 @@ mod desk;
 mod flows;
 mod live;
 mod paper;
+mod provider;
 mod records;
 mod replay;
 mod session;
