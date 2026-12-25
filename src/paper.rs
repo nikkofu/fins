@@ -67,7 +67,11 @@ pub fn run(c: &Config) -> Result<()> {
         }
         let price = rows(&q["item"])
             .iter()
-            .find(|x| x["thscode"] == *s && x["volume"].as_f64().unwrap_or(0.) > 0.)
+            .find(|x| {
+                x["thscode"] == *s
+                    && stamp(&x["asof"]).is_some_and(|ts| session::fresh(t, ts))
+                    && x["volume"].as_f64().unwrap_or(0.) > 0.
+            })
             .and_then(|x| x["last_price"].as_f64())
             .ok_or("可用价格缺失")?;
         apply(&mut account, t, side, s, qty.parse()?, price)?;

@@ -44,8 +44,9 @@ function showAgents(a){
  const box=$('#roles'),opened=new Set([...box.querySelectorAll('details[open]')].map(el=>el.id));box.replaceChildren();
  const names=['调度','行情','快讯','热度','技术','情绪','成交额','策略','风险','跟踪复盘','归档'];
  txt('#summary',a.items.length+' 个角色　'+a.running+' 个模型运行中　'+a.items.filter(x=>x.status==='排队').length+' 个排队');
- txt('#budget','今日已预留调用 '+a.calls+' / '+a.budget+'　并发上限 '+a.limit+'　已知 token '+(a.tokens??0)+' / '+(a.tokenLimit??'未设限')+'　有回执 '+(a.known??0)+' / '+a.calls+'　·　任务快照 '+a.captured.slice(0,19).replace('T',' ')+'　·　点开查看依据与结果');
- const warn=a.calls>=a.budget*.8||(a.tokenLimit!=null&&a.tokens>=a.tokenLimit*.8);
+ txt('#budget','今日已预留调用 '+a.calls+' / '+a.budget+'　并发上限 '+a.limit+'　已知 token '+(a.tokens??0)+' / '+(a.tokenLimit??'未设限')+'　预留 '+(a.reserved||0)+'　有回执 '+(a.known??0)+' / '+a.calls+'　·　任务快照 '+a.captured.slice(0,19).replace('T',' ')+'　·　点开查看依据与结果');
+ if(a.costLimit!=null)$('#budget').append(' · 调度费用单位 '+a.cost+' / '+a.costLimit);
+ const warn=(a.costLimit!=null&&a.cost>=a.costLimit*.8)||a.calls>=a.budget*.8||(a.tokenLimit!=null&&a.tokens+(a.reserved||0)>=a.tokenLimit*.8);
  $('#budget').style.color=warn?'#fac774':'';
  if(warn)$('#budget').append(' · 调用或已知 token 已达预算的 80%');
  a.items.forEach((x,i)=>{
@@ -85,7 +86,9 @@ const list=Q.map((q,i)=>{
  txt('#status',plan?'突破观察 '+plan.trigger+' · 失效 '+plan.invalidate:(P.reasons||[]).join(' · ')||'未入选次日观察');
  bars=D.bars?.[q.thscode]||[];
  txt('#notes',(D.notes?.[q.thscode]||[]).join('\n'));
- txt('#explain',bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · 末根可能未收盘':'日线待同步');
+ const lag=Date.parse(D.captured)-q.asof;
+ const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
+ txt('#explain',stamp+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · 末根可能未收盘':'日线待同步'));
  reset(count)};return a});
 if(!Q.length){bars=[];reset(count);for(const id of ['#price','#symbol','#notes','#pct','#status'])txt(id,'—')}
 const i=Q.findIndex(q=>q.thscode===selected);

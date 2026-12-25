@@ -1,6 +1,26 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+static CLI_PEAK: AtomicUsize = AtomicUsize::new(0);
+pub fn sample_cli(group: u32) {
+    if let Ok(out) = Command::new("/bin/ps")
+        .env_remove("FUYAO_API_KEY")
+        .args(["-axo", "pgid=,rss="])
+        .output()
+    {
+        let rss = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                if parts.next()?.parse::<u32>().ok()? != group {
+                    return None;
+                }
+                parts.next()?.parse::<usize>().ok()
+            })
+            .sum();
+        CLI_PEAK.fetch_max(rss, Ordering::Relaxed);
+    }
+}
 pub fn sample(start: std::time::Instant, ok: bool, requests: usize) -> Result<()> {
     let rss = Command::new("/bin/ps")
         .env_remove("FUYAO_API_KEY")
@@ -8,7 +28,8 @@ pub fn sample(start: std::time::Instant, ok: bool, requests: usize) -> Result<()
         .output()
         .ok()
         .and_then(|x| String::from_utf8(x.stdout).ok()?.trim().parse::<u64>().ok());
-    let line = json!({"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
+    let peak = CLI_PEAK.swap(0, Ordering::Relaxed);
+    let line = json!({"cli_peak_kib":(peak>0).then_some(peak),"history_bytes":fs::metadata("state/history.json").ok().map(|v|v.len()),"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)

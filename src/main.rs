@@ -129,10 +129,6 @@ fn collect(c: &Config, t: Time) -> Result<V> {
             "a-share/special-data/hot-stock-list?period=day".into(),
         ),
         ("news", "news/flash/list?tag_id=21103&seq=0".into()),
-        (
-            "quotes",
-            format!("a-share/prices/snapshot?thscodes={}", c.symbols.join(",")),
-        ),
     ]
     .into_iter()
     .enumerate()
@@ -153,6 +149,23 @@ fn collect(c: &Config, t: Time) -> Result<V> {
             Err(e) => return Err(e),
         }
     }
+    let mut items = vec![];
+    let mut timestamps = vec![];
+    for symbol in &c.symbols {
+        pause(2);
+        let snap = fetch(&format!("a-share/prices/snapshot?thscodes={symbol}"), &key)?;
+        let mut x = rows(&snap["item"])
+            .iter()
+            .find(|q| q["thscode"] == *symbol)
+            .cloned()
+            .unwrap_or_else(|| json!({"thscode":symbol}));
+        x["asof"] = snap["timestamp"].clone();
+        if let Some(ts) = snap["timestamp"].as_i64() {
+            timestamps.push(ts)
+        }
+        items.push(x);
+    }
+    data["quotes"] = json!({"timestamp":timestamps.iter().min(),"item":items});
     Ok(data)
 }
 fn rows(v: &V) -> &[V] {
@@ -216,6 +229,13 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     }
     if ts > t + Duration::seconds(10) {
         reasons.push("行情超前超过10秒")
+    }
+    if rows(&q["item"]).iter().any(|x| {
+        stamp(&x["asof"]).is_none_or(|at| {
+            date(at) != day || at > t + Duration::seconds(10) || (t.hour() >= 15 && at.hour() < 15)
+        })
+    }) {
+        reasons.push("逐股时间未确认")
     }
     if t.hour() < 15 || ts.hour() < 15 {
         reasons.push("等待15:00后收盘快照")
@@ -291,7 +311,7 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     ))
 }
 fn demo(c: &Config, t: Time) -> V {
-    let quotes:Vec<_>=c.symbols.iter().enumerate().map(|(i,s)|json!({"thscode":s,"last_price":10.9,"price_change_ratio_pct":if i%3==2{-1.}else{2.},"volume":10000,"low_price":10,"high_price":11})).collect();
+    let quotes:Vec<_>=c.symbols.iter().enumerate().map(|(i,s)|json!({"thscode":s,"asof":t.timestamp_millis(),"last_price":10.9,"price_change_ratio_pct":if i%3==2{-1.}else{2.},"volume":10000,"low_price":10,"high_price":11})).collect();
     json!({"quotes":{"item":quotes,"timestamp":t.timestamp_millis()},"calendar":{"item":[{"date":date(t)},{"date":date(t+Duration::days(3))}]},"hot":{"item":[{"rank":1,"name":"示例公司"}]},"news":{"items":[{"title":"模拟快讯，非真实市场信息"}]}})
 }
 fn save(path: &str, data: &str) -> Result<()> {
@@ -318,7 +338,9 @@ fn cycle(c: &Config) -> Result<(String, u64)> {
         for p in plans {
             if p["status"].is_null()
                 && let Some(x) = rows(&q["item"]).iter().find(|x| {
-                    x["thscode"] == p["symbol"] && x["volume"].as_f64().unwrap_or_default() > 0.
+                    x["thscode"] == p["symbol"]
+                        && stamp(&x["asof"]).is_some_and(|ts| session::fresh(t, ts))
+                        && x["volume"].as_f64().unwrap_or_default() > 0.
                 })
                 && let Some(price) = x["last_price"].as_f64().filter(|v| *v > 0.)
             {
@@ -343,7 +365,7 @@ fn cycle(c: &Config) -> Result<(String, u64)> {
     if plan["confirmed"] == true {
         save("state/signals.json", &plan.to_string())?;
     }
-    report += "快照时间为整批最新值，个股可能延迟。仅研究，无订单。\n";
+    report += "快照时间取逐股请求最早值，数据就绪时间不代表最后成交。仅研究，无订单。\n";
     save(
         &format!("state/{day}.json"),
         &json!({"captured":t.to_rfc3339(),"inputs":d,"plan":plan,"report":report}).to_string(),
@@ -509,6 +531,9 @@ mod tests {
         let mut d = demo(&c, t);
         let count = |d: &V, t| rows(&analyze(&c, d, t).unwrap().1["plans"]).len();
         assert_eq!(count(&d, t), 1);
+        d["quotes"]["item"][0]["asof"] = V::Null;
+        assert_eq!(count(&d, t), 0);
+        d["quotes"]["item"][0]["asof"] = json!(t.timestamp_millis());
         assert_eq!(count(&d, t + Duration::days(1)), 0);
         assert_eq!(count(&d, t - Duration::hours(1)), 0);
         d["quotes"]["item"][0]["price_change_ratio_pct"] = json!(-1);

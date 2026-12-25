@@ -160,10 +160,12 @@ pub fn run(c: &Config) -> Result<()> {
         }
     });
     println!("Fins  http://{HOST}   Ctrl+C 停止");
-    let _ = Command::new("/usr/bin/open")
-        .env_remove("FUYAO_API_KEY")
-        .arg(format!("http://{HOST}"))
-        .status();
+    if env::var_os("FINS_HEADLESS").is_none() {
+        let _ = Command::new("/usr/bin/open")
+            .env_remove("FUYAO_API_KEY")
+            .arg(format!("http://{HOST}"))
+            .status();
+    }
     let mut delay = c.interval_seconds;
     let mut last_scan = breadth::cached()["checked"].as_i64().unwrap_or_default();
     loop {
@@ -216,7 +218,11 @@ pub fn run(c: &Config) -> Result<()> {
         if let Err(e) = records::sample(start, success, before) {
             eprintln!("采样失败 {e}")
         }
-        pause(delay)
+        let deadline = now().timestamp() + delay as i64;
+        while now().timestamp() < deadline {
+            let remaining = (deadline - now().timestamp()).clamp(1, 15);
+            pause(remaining as u64);
+        }
     }
 }
 #[test]

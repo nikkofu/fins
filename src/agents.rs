@@ -35,6 +35,12 @@ struct Settings {
     daily_calls: u64,
     #[serde(default)]
     daily_tokens: Option<u64>,
+    #[serde(default)]
+    reserve_tokens: u64,
+    #[serde(default)]
+    daily_cost_units: Option<u64>,
+    #[serde(default)]
+    cost_per_call: Map<String, u64>,
     max_input_chars: usize,
     limits: Map<String, usize>,
     agents: Map<String, Route>,
@@ -68,12 +74,17 @@ fn settings(legacy: bool) -> Result<Settings> {
 fn validate(s: &Settings) -> Result<()> {
     if !(1..=8).contains(&s.max_parallel)
         || s.daily_calls > 500
+        || s.reserve_tokens > 10_000_000
+        || s.cost_per_call
+            .values()
+            .any(|u| *u == 0 || *u > 1_000_000_000)
         || !(200..=4000).contains(&s.max_input_chars)
     {
         return Err("agents.toml 预算无效".into());
     }
     for (name, r) in &s.agents {
-        if !ROLES.contains(&name.as_str())
+        if (s.daily_cost_units.is_some() && r.enabled && !s.cost_per_call.contains_key(&r.provider))
+            || !ROLES.contains(&name.as_str())
             || r.cli
                 .as_ref()
                 .is_some_and(|path| !std::path::Path::new(path).is_absolute())
@@ -166,7 +177,12 @@ fn invoke(role: &str, r: &Route, evidence: &str) -> Result<(String, V)> {
         cmd.stdout(fs::File::create(&output)?);
         let mut child = cmd.arg(prompt).spawn()?;
         let start = Instant::now();
+        let mut sampled = None;
         loop {
+            if sampled != Some(start.elapsed().as_secs()) {
+                sampled = Some(start.elapsed().as_secs());
+                records::sample_cli(child.id());
+            }
             if let Some(status) = child.try_wait()? {
                 if !status.success() {
                     return Err(format!("CLI 退出 {status}，检查授权及模型").into());
@@ -349,7 +365,13 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
         state["history"] = json!(prior);
         save(&file, &state.to_string())?;
     }
-    let mut board = json!({"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
+    let calls = state["calls"].as_u64().ok_or("缺少调用计数")?;
+    let mut reserved = state["reserved"]
+        .as_u64()
+        .unwrap_or_else(|| calls.saturating_sub(known).saturating_mul(s.reserve_tokens));
+    let mut cost = state["cost"].as_u64().unwrap_or(0);
+    let unknown_cost = state["priced"].as_u64().unwrap_or(0) < calls;
+    let mut board = json!({"cost":cost,"costLimit":s.daily_cost_units,"reserved":reserved,"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
     let mut queue = Vec::new();
     for (i, (name, note, ready)) in evidence(d).into_iter().enumerate() {
         let mut row = json!({"name":name,"note":note,"status":if ready{"本地完成"}else{"等待条件"},"provider":"rust"});
@@ -409,9 +431,29 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
             }
             board["items"][i]["input"] = json!(note);
             let calls = state["calls"].as_u64().ok_or("用量记录损坏")?;
-            if calls >= s.daily_calls || s.daily_tokens.is_some_and(|limit| total >= limit) {
+            let amount = s.cost_per_call.get(&r.provider).copied().unwrap_or(0);
+            if calls >= s.daily_calls
+                || s.daily_cost_units
+                    .is_some_and(|limit| unknown_cost || cost.saturating_add(amount) > limit)
+                || s.daily_tokens.is_some_and(|limit| {
+                    total >= limit
+                        || total
+                            .saturating_add(reserved)
+                            .saturating_add(s.reserve_tokens)
+                            > limit
+                })
+            {
                 board["items"][i]["status"] = json!("预算已用完");
                 continue;
+            }
+            reserved = reserved.saturating_add(s.reserve_tokens);
+            cost = cost.saturating_add(amount);
+            state["reserved"] = json!(reserved);
+            board["reserved"] = json!(reserved);
+            state["cost"] = json!(cost);
+            board["cost"] = json!(cost);
+            if amount > 0 {
+                state["priced"] = json!(state["priced"].as_u64().unwrap_or(0) + 1);
             }
             state["calls"] = json!(calls + 1);
             board["calls"] = state["calls"].clone();
@@ -444,7 +486,10 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
         running -= 1;
         *active.get_mut(&r.provider).unwrap() -= 1;
         if let Some(amount) = usage["total"].as_u64() {
-            total += amount;
+            reserved = reserved.saturating_sub(s.reserve_tokens);
+            state["reserved"] = json!(reserved);
+            board["reserved"] = json!(reserved);
+            total = total.saturating_add(amount);
             known += 1;
             state["tokens"] = json!(total);
             state["known"] = json!(known);
@@ -556,6 +601,12 @@ mod simulation {
         assert_eq!(earlier[1]["result"]["answer"], "earlier");
         s.daily_calls = 10;
         s.daily_tokens = Some(14);
+        dispatch(&s, &d, &display).unwrap();
+        assert_eq!(history.borrow().last().unwrap()["calls"], 3);
+        s.daily_tokens = None;
+        s.daily_cost_units = Some(10);
+        s.cost_per_call.insert("codex".into(), 5);
+        s.cost_per_call.insert("agy".into(), 5);
         dispatch(&s, &d, &display).unwrap();
         assert_eq!(history.borrow().last().unwrap()["calls"], 3);
         clone.timeout = 1;

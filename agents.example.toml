@@ -2,7 +2,11 @@
 max_parallel = 2
 daily_calls = 12
 daily_tokens = 100000
+reserve_tokens = 16000
 max_input_chars = 1000
+# 可选调度费用单位，示例数值不代表实际定价
+# daily_cost_units = 60
+# cost_per_call = {codex = 12, agy = 8, opencode = 10}
 [limits]
 codex = 1
 agy = 1
