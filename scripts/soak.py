@@ -137,7 +137,12 @@ def sample():
             rows.append(point)
         if all(rows and rows[-1]["at"]-rows[0]["at"]>=DAY for rows in pending.values()):
             continue
-        time.sleep(max(1,60-(time.time()-point["at"])))
+        # Sample inside the minute, not exactly at the boundary. Preserve real
+        # gaps after suspend and avoid compounding scheduler jitter every hour.
+        anchor=(release or original)[0]["at"]
+        tick=max(1,int((point["at"]-anchor)//60)+1)
+        wait=anchor+tick*60+2-time.time()
+        time.sleep(max(1,min(62,wait)))
 
 
 if __name__=="__main__":

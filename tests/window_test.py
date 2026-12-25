@@ -1,7 +1,6 @@
 """Run both windows with a fake clock, no external services or billing."""
 import tempfile
 import unittest
-import os
 from pathlib import Path
 from unittest.mock import patch
 import sys
@@ -15,7 +14,7 @@ class Windows(unittest.TestCase):
             version=Path(temp)/"version.jsonl"
             soak.record(original,dict(at=0,online=True))
             clock=[60]
-            def sleep(seconds):clock[0]+=seconds
+            def sleep(seconds):clock[0]+=seconds-0.04
             def probe():
                 return dict(online=True,ready=clock[0]>=180,late=False,build="abcdef0")
             with patch.object(soak,"log",original),patch.object(soak,"release_log",version), \
@@ -25,7 +24,8 @@ class Windows(unittest.TestCase):
                 soak.sample()
                 counts=tuple(len(soak.points(p)[0]) for p in (original,version))
                 self.assertEqual(counts,(1441,1441))
-                self.assertEqual(soak.points(version)[0][0]["at"],180)
+                self.assertAlmostEqual(soak.points(version)[0][0]["at"],181.96)
+                self.assertEqual(soak.report(version)["missing_minutes"],0)
                 self.assertEqual(soak.report(version)["mock_hours"],24)
                 soak.sample()
                 self.assertEqual(counts,tuple(len(soak.points(p)[0]) for p in (original,version)))
