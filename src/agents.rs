@@ -809,6 +809,43 @@ mod simulation {
             true
         );
         assert_ne!(ledger["cache"]["market"]["model"], "new-route");
+        // Only reset the ledger in this isolated child process, never in the workspace.
+        let ledger_path = format!("state/{}-agents.json", date(now()));
+        let clear = || save(&ledger_path, r#"{"calls":0,"cache":{}}"#).unwrap();
+        clear();
+        s.max_parallel = 2;
+        s.daily_cost_units = Some(10);
+        s.cost_per_call.insert("opencode".into(), 5);
+        s.reserve_tokens = 20;
+        s.daily_tokens = Some(100);
+        validate(&s).unwrap();
+        let inspect = |board: V| {
+            if board["running"] == 2 {
+                let current: V =
+                    serde_json::from_str(&fs::read_to_string(&ledger_path).unwrap()).unwrap();
+                assert_eq!(current["pending"].as_object().unwrap().len(), 2);
+                assert_eq!(current["cost"], 10);
+                assert_eq!(current["reserved"], 40);
+            }
+            display(board)
+        };
+        dispatch(&s, &d, &inspect).unwrap();
+        let first = history.borrow().last().unwrap().clone();
+        assert_eq!(first["calls"], 2);
+        assert_eq!(first["tokens"], 14);
+        assert_eq!(first["reserved"], 20);
+        assert_eq!(first["cost"], 10);
+        dispatch(&s, &d, &display).unwrap();
+        assert_eq!(history.borrow().last().unwrap()["calls"], 2);
+        clear();
+        s.daily_cost_units = None;
+        s.daily_tokens = Some(39);
+        dispatch(&s, &d, &display).unwrap();
+        // Second call cannot be admitted with only 19 unreserved tokens.
+        assert_eq!(history.borrow().last().unwrap()["calls"], 1);
+        let old = json!({"plan":{"day":yesterday}});
+        assert!(dispatch(&s, &old, &display).is_err());
+        assert_eq!(history.borrow().last().unwrap()["calls"], 1);
         clone.timeout = 1;
         clone.model = "slow".into();
         assert_eq!(
