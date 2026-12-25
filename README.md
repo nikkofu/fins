@@ -178,3 +178,11 @@ uv pip install --python state/providers/bin/python -r scripts/providers.txt
 - 本地导入和在线补充并列显示，不混合求和。在线补充文件和个人授权文件均不提交 GitHub。离线模拟测试运行 `python3 tests/supplement_test.py`。
 
 若已有授权的来源文件，运行 `python3 tests/flow_import.py 文件路径` 可在隔离临时目录通过实际 Release CLI 验证金额、覆盖、拒绝重复及导入失败回滚。默认读取 state/supplement-flows.csv，仅作为日级格式兼容性测试。脚本不访问网络，不改写当前账本或资金缓存，不证明其他来源已获授权。
+
+### AI 用量对账
+
+`./start.sh usage` 读取上海当天自动研究账本，`./start.sh usage 20261225` 可指定日期。账本按任务启动日归属，跨午夜才完成的任务仍在原日结算。汇总按角色、CLI 和配置的模型分组，空模型名表示 CLI 默认值。输出不含提示词、回答及自选列表。手动 review 和独立测试不进入此账本。
+
+- 启动前写入 pending，完成后在同一次原子保存中将预留明细转入 history。unfinished 是没有完成记录的预留，可能正在运行或曾被中断。旧账本无法分组的次数单列 unassigned_calls。
+- reported_total 只合计实际回执，未知值为 null。缓存读取可能已包含在输入中，不再直接相加。unknown_receipts 包含失败、尚未完成及没有用量回执的调用。saved_reservation 是已落盘预留，旧版缺失时不推算为实际用量。
+- token_totals_match 只核对有回执的累计数与已保存计数，不代表每次调用都有完整回执。回执合计不符时命令以非零状态退出。标记 superseded 的迟到任务仍按实际回执计入。

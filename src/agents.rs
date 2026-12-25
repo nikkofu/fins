@@ -416,6 +416,7 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"calls":0,"cache":{}}),
         Err(e) => return Err(e.into()),
     };
+    audit::validate(&state)?;
     let mut total = state["tokens"].as_u64().unwrap_or(0);
     let mut known = state["known"].as_u64().unwrap_or(0);
     if state["history"].is_null() {
@@ -531,6 +532,7 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
             .unwrap_or(99)
     });
     let (send, recv) = mpsc::channel::<(usize, &str, Route, (String, V), bool, u128)>();
+    let mut in_flight = Map::new();
     let mut active = Map::<String, usize>::new();
     let mut running = 0;
     loop {
@@ -593,6 +595,12 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
             if amount > 0 {
                 state["priced"] = json!(state["priced"].as_u64().unwrap_or(0) + 1);
             }
+            let id = calls.checked_add(1).ok_or("调用计数溢出")?.to_string();
+            if !state["pending"][&id].is_null() {
+                return Err("调用编号冲突".into());
+            }
+            state["pending"][&id] = json!({"role":name,"provider":r.provider,"model":r.model,"started":now().timestamp(),"reserved_tokens":s.reserve_tokens,"cost_units":(amount>0).then_some(amount)});
+            in_flight.insert(i, id);
             state["calls"] = json!(calls + 1);
             board["calls"] = state["calls"].clone();
             save(&file, &state.to_string())?;
@@ -635,7 +643,12 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
             board["known"] = json!(known);
         }
         let accepted = valid();
-        let entry = json!({"superseded":!accepted,"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
+        let id = in_flight.remove(&i).ok_or("找不到预留编号")?;
+        let reservation = state["pending"]
+            .as_object_mut()
+            .and_then(|m| m.remove(&id))
+            .ok_or("预留明细缺失")?;
+        let entry = json!({"call_id":id,"started":reservation["started"],"reserved_tokens":reservation["reserved_tokens"],"cost_units":reservation["cost_units"],"superseded":!accepted,"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
         state["history"]
             .as_array_mut()
             .ok_or("历史记录损坏")?
@@ -789,6 +802,8 @@ mod simulation {
         )
         .unwrap();
         assert_eq!(ledger["calls"], 4);
+        assert!(ledger["pending"].as_object().unwrap().is_empty());
+        assert_eq!(ledger["history"][3]["result"]["call_id"], "4");
         assert_eq!(
             ledger["history"].as_array().unwrap().last().unwrap()["result"]["superseded"],
             true

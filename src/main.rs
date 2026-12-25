@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod agents;
+mod audit;
 mod breadth;
 mod chief;
 mod desk;
@@ -405,6 +406,7 @@ fn main() -> Result<()> {
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
+        "usage" => audit::run()?,
         "flows" => flows::cli(&c)?,
         "validate" => validation::run(&c)?,
         "chief" => chief::cli()?,
@@ -510,7 +512,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows | usage"
                     .into(),
             );
         }
