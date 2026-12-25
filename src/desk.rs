@@ -47,7 +47,7 @@ fn compact(d: &V) -> Vec<[f64; 6]> {
 fn escape(data: &V) -> String {
     data.to_string().replace('<', "\\u003c")
 }
-pub fn render() -> Result<()> {
+pub fn payload() -> Result<V> {
     let path = fs::read_dir("state")?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|s| {
@@ -57,7 +57,7 @@ pub fn render() -> Result<()> {
         .ok_or("请先运行 ./start.sh once")?;
     let d: V = serde_json::from_str(&fs::read_to_string(format!("state/{path}"))?)?;
     let bars: V = serde_json::from_str(
-        &fs::read_to_string("state/history.json").map_err(|_| "请先运行 ./start.sh history")?,
+        &fs::read_to_string("state/history.json").unwrap_or_else(|_| "{}".into()),
     )?;
     let inputs = &d["inputs"];
     let news: Vec<_> = rows(&inputs["news"]["items"])
@@ -70,8 +70,14 @@ pub fn render() -> Result<()> {
         .take(8)
         .map(|x| clean(&x["name"]))
         .collect();
-    let payload =
+    let mut payload =
         json!({"bars":bars,"quotes":inputs["quotes"],"plan":d["plan"],"news":news,"hot":hot});
+    payload["captured"] = d["captured"].clone();
+    payload["heatTime"] = inputs["hot"]["timestamp"].clone();
+    Ok(payload)
+}
+pub fn render() -> Result<()> {
+    let payload = payload()?;
     save(
         "state/desk.html",
         &include_str!("../web/desk.html").replacen("/*DATA*/", &escape(&payload), 1),

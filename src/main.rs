@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod desk;
+mod live;
 mod session;
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
 use serde_json::{Value as V, json};
@@ -29,6 +30,8 @@ struct Config {
     max_gain: f64,
     min_breadth: f64,
     interval_seconds: u64,
+    #[serde(default)]
+    auto_review: bool,
 }
 fn config() -> Result<Config> {
     let c: Config = toml::from_str(&fs::read_to_string("fins.toml")?)?;
@@ -358,11 +361,12 @@ fn main() -> Result<()> {
         .create(true)
         .append(true)
         .open("state/writer.lock")?;
-    if matches!(mode.as_str(), "once" | "run" | "history") {
+    if matches!(mode.as_str(), "once" | "run" | "history" | "live") {
         lock.try_lock()
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
+        "live" => live::run(&c)?,
         "history" => desk::history(&c)?,
         "desk" => desk::render()?,
         "replay" | "timeline" => {
@@ -448,7 +452,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live"
                     .into(),
             );
         }
@@ -467,6 +471,7 @@ mod tests {
             max_gain: 3.,
             min_breadth: 0.5,
             interval_seconds: 300,
+            auto_review: false,
         };
         let t = "2026-06-12T15:10:00+08:00".parse().unwrap();
         let mut d = demo(&c, t);

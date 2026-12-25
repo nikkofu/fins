@@ -4,3 +4,4 @@ min_gain = 0.5
 max_gain = 4.0
 min_breadth = 0.5
 interval_seconds = 300
+auto_review = false
