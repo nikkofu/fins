@@ -13,9 +13,12 @@ use std::{
     time::{Duration as Wait, Instant},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+mod history;
 mod layout;
 mod pages;
-const TABS: [&str; 7] = ["行情", "用量", "任务", "快讯", "资金", "策略", "运行"];
+const TABS: [&str; 9] = [
+    "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
+];
 const TEAL: Color = Color::Rgb {
     r: 90,
     g: 222,
@@ -43,40 +46,6 @@ const BASE: Color = Color::Rgb {
 };
 const SERVER: &str = "127.0.0.1:17861";
 
-fn sample_progress(name: &str, path: &str) -> Option<String> {
-    use std::io::BufRead;
-    let mut first = None;
-    let mut last = None;
-    let mut minutes = std::collections::BTreeSet::new();
-    let mut errors = 0;
-    for line in std::io::BufReader::new(fs::File::open(path).ok()?)
-        .lines()
-        .map_while(std::result::Result::ok)
-    {
-        if let Ok(point) = serde_json::from_str::<V>(&line)
-            && let Some(at) = point["at"].as_f64()
-        {
-            let start = *first.get_or_insert(at);
-            let bucket = ((at - start) / 60.).floor() as i64;
-            if (0..1440).contains(&bucket) {
-                minutes.insert(bucket);
-            }
-            if point["online"] == false
-                || point["browser_ok"] == false
-                || point["mock_ok"] == false
-                || point["late"] == true
-            {
-                errors += 1
-            }
-            last = Some(at);
-        }
-    }
-    Some(format!(
-        "{name}窗口 · 覆盖 {} / 1440 分钟 · 异常样本 {errors} · 最近 {}",
-        minutes.len(),
-        when(&json!((last? * 1000.) as i64))
-    ))
-}
 struct Terminal;
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -216,6 +185,9 @@ struct App {
     query: String,
     editing: bool,
     coverage: Vec<String>,
+    history: Vec<V>,
+    closing: V,
+    account: V,
     previous: Vec<(Color, String)>,
     size: (u16, u16),
     help: bool,
@@ -256,24 +228,9 @@ impl App {
             }
         }
         self.load_screen();
-        if self.tab == 4 {
-            self.reload_flows()
-        }
         self.checked = now().format("%H:%M:%S").to_string();
         self.reload_day();
-        if self.tab == 6 {
-            self.reload_health()
-        }
-    }
-    fn reload_health(&mut self) {
-        self.health = records::health().unwrap_or_default();
-        self.coverage = [
-            ("连续性", "state/soak.jsonl"),
-            ("版本", "state/release-soak.jsonl"),
-        ]
-        .iter()
-        .filter_map(|(name, path)| sample_progress(name, path))
-        .collect();
+        self.reload_local()
     }
     fn load_screen(&mut self) {
         if !self.data["quotes"]["item"].is_array() {
@@ -322,13 +279,8 @@ impl App {
         self.tab = tab;
         self.query.clear();
         self.editing = false;
-        if tab == 4 {
-            self.reload_flows()
-        }
         self.expanded = false;
-        if tab == 6 {
-            self.reload_health()
-        }
+        self.reload_local();
         self.index = 0;
         self.scroll = 0;
         self.help = false
@@ -338,12 +290,30 @@ pub fn launch(mode: &str) -> Result<()> {
     let mut day = date(now());
     let mut json_mode = false;
     let mut offline = false;
+    let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
         if opt == "--offline" {
             offline = true
         } else if opt == "--json" && mode == "usage" {
             json_mode = true
-        } else if mode == "usage" && opt.len() == 8 && opt.bytes().all(|b| b.is_ascii_digit()) {
+        } else if mode == "tui"
+            && [
+                "market", "usage", "agents", "news", "flows", "strategy", "health", "history",
+                "paper",
+            ]
+            .contains(&opt.as_str())
+        {
+            initial = [
+                "market", "usage", "agents", "news", "flows", "strategy", "health", "history",
+                "paper",
+            ]
+            .iter()
+            .position(|v| *v == opt)
+            .unwrap()
+        } else if (mode == "usage" || matches!(initial, 1 | 7))
+            && opt.len() == 8
+            && opt.bytes().all(|b| b.is_ascii_digit())
+        {
             day = opt
         } else {
             return Err("用法：usage [YYYYMMDD] [--json] 或 tui".into());
@@ -361,7 +331,7 @@ pub fn launch(mode: &str) -> Result<()> {
         return Err("不能查询未来用量".into());
     }
     let mut app = App {
-        tab: usize::from(mode == "usage"),
+        tab: initial,
         offline,
         selected_day: (parsed != now().date_naive()).then_some(parsed),
         window: 30,
@@ -419,7 +389,7 @@ pub fn launch(mode: &str) -> Result<()> {
             continue;
         }
         match k.code {
-            Key::Char('/') if app.tab < 6 && !app.help => {
+            Key::Char('/') if app.tab != 6 && !app.help => {
                 app.editing = true;
                 app.scroll = 0
             }
@@ -455,7 +425,7 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.paused = !app.paused;
                 next = Instant::now()
             }
-            Key::Char(ch @ '1'..='7') => app.jump(ch as usize - '1' as usize),
+            Key::Char(ch @ '1'..='9') => app.jump(ch as usize - '1' as usize),
             Key::Right | Key::Tab | Key::Char('l') => app.jump((app.tab + 1) % TABS.len()),
             Key::Left | Key::BackTab | Key::Char('h') => {
                 app.jump((app.tab + TABS.len() - 1) % TABS.len())
@@ -479,12 +449,16 @@ pub fn launch(mode: &str) -> Result<()> {
             Key::PageDown => app.scroll = app.scroll.saturating_add(3),
             Key::PageUp => app.scroll = app.scroll.saturating_sub(3),
             Key::Enter => {
-                if app.tab == 1 && !app.help {
-                    app.expanded = !app.expanded
+                if matches!(app.tab, 1 | 8) && !app.help {
+                    app.expanded = !app.expanded;
+                    if app.tab == 8 {
+                        app.index = 0;
+                        app.query.clear()
+                    }
                 }
                 app.scroll = 0
             }
-            Key::Char(ch @ ('[' | ']' | 't')) if app.tab == 1 => {
+            Key::Char(ch @ ('[' | ']' | 't')) if matches!(app.tab, 1 | 7) => {
                 let current = app.selected_day.unwrap_or_else(|| now().date_naive());
                 app.selected_day = match ch {
                     '[' => current.pred_opt(),
@@ -493,7 +467,8 @@ pub fn launch(mode: &str) -> Result<()> {
                 };
                 app.index = 0;
                 app.scroll = 0;
-                app.reload_day()
+                app.reload_day();
+                app.reload_local()
             }
             _ => (),
         }

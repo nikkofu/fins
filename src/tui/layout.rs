@@ -11,7 +11,7 @@ impl App {
         let mut frame = Vec::<(Color, String)>::new();
         let compact = w < 66 || h < 17;
         let split =
-            (!compact && w >= 108 && !self.help && self.tab < 6).then_some(match self.tab {
+            (!compact && w >= 108 && !self.help && self.tab != 6).then_some(match self.tab {
                 1 => 62,
                 0 => 54,
                 4 => 54,

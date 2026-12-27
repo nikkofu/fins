@@ -1,0 +1,374 @@
+use super::*;
+use std::{collections::BTreeSet, io::BufRead};
+
+fn history_time(v: &V) -> String {
+    v.as_str()
+        .and_then(|s| s.parse::<Time>().ok())
+        .map(|t| {
+            t.with_timezone(now().offset())
+                .format("%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
+}
+fn read_history(day: &str) -> Result<Vec<V>> {
+    let mut events = vec![];
+    for (kind, path) in [
+        ("chief", format!("state/{day}-chief.jsonl")),
+        ("采集", format!("state/{day}.jsonl")),
+    ] {
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for line in std::io::BufReader::new(file).lines() {
+            let mut event: V = serde_json::from_str(&line?)?;
+            if kind == "采集" {
+                let plan = &event["plan"];
+                event = json!({"at":event["time"],"phase":plan["phase"],"next":plan["next"],
+                    "confirmed":plan["confirmed"],"plans":plan["plans"],"reasons":plan["reasons"],
+                    "screens":plan["screens"],"tracking":event["tracking"]});
+            }
+            event["type"] = json!(kind);
+            events.push(event);
+        }
+    }
+    let path = format!("state/{day}-agents.json");
+    if std::path::Path::new(&path).is_file() {
+        let ledger: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+        for entry in rows(&ledger["history"]) {
+            let v = &entry["result"];
+            let at = v["at"]
+                .as_i64()
+                .and_then(|s| stamp(&json!(s.saturating_mul(1000))))
+                .map(|t| t.to_rfc3339());
+            events.push(
+                json!({"type":"模型","at":at,"role":entry["role"],"provider":v["provider"],
+             "ok":v["ok"],"event":v["event"],"input":v["input"],"answer":v["answer"],
+             "tokens":v["usage"]["total"],"superseded":v["superseded"]}),
+            );
+        }
+    }
+    events.sort_by_cached_key(|v| {
+        std::cmp::Reverse(v["at"].as_str().and_then(|s| s.parse::<Time>().ok()))
+    });
+    Ok(events)
+}
+fn describe_window(name: &str, file: &str) -> Vec<String> {
+    let Ok(src) = fs::File::open(file) else {
+        return vec![];
+    };
+    let mut first = None;
+    let mut last = None;
+    let mut available = BTreeSet::new();
+    let mut bad = 0;
+    let mut offline = 0;
+    let mut overdue = 0;
+    let mut invalid = 0;
+    let mut mock = BTreeSet::new();
+    let mut chrome = BTreeSet::new();
+    let mut interval = 0.;
+    for raw in std::io::BufReader::new(src).lines() {
+        let Some(point) = raw.ok().and_then(|s| serde_json::from_str::<V>(&s).ok()) else {
+            invalid += 1;
+            continue;
+        };
+        let Some(at) = point["at"].as_f64() else {
+            invalid += 1;
+            continue;
+        };
+        let start = *first.get_or_insert(at);
+        let elapsed = at - start;
+        if let Some(time) = last {
+            interval = f64::max(interval, at - time)
+        }
+        last = Some(at);
+        if (0.0..86400.).contains(&elapsed) {
+            available.insert((elapsed / 60.) as u64);
+            if point["mock_ok"] == true {
+                mock.insert((elapsed / 3600.) as u64);
+            }
+            if point["browser_ok"] == true {
+                chrome.insert((elapsed / 3600.) as u64);
+            }
+        }
+        if point["online"] == false {
+            offline += 1
+        }
+        if point["late"] == true {
+            overdue += 1
+        }
+        if point["browser_ok"] == false || point["mock_ok"] == false {
+            bad += 1
+        }
+        if elapsed >= 86400. {
+            break;
+        }
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return vec![format!("{name}  暂无可核对的样本")];
+    };
+    let elapsed = ((last - first) / 60.).floor().clamp(0., 1440.) as u64;
+    let expected = (elapsed + 1).min(1440);
+    let missing = expected.saturating_sub(available.len() as u64);
+    let state = if elapsed == 1440 {
+        "窗口结束，需复核"
+    } else if now().timestamp() as f64 - last > 120. {
+        "采样超期"
+    } else {
+        "采样中"
+    };
+    vec![
+        format!(
+            "{name}   {state}    最近 {}",
+            when(&json!((last * 1000.) as i64))
+        ),
+        format!(
+            "分钟 {}    缺口 {missing}    最长间隔 {interval:.0}s",
+            meter(available.len() as u64, Some(1440))
+        ),
+        format!(
+            "Chrome {}/24h   调度 {}/24h   失败 {bad}   离线 {offline}   迟到 {overdue}   无效 {invalid}",
+            chrome.len(),
+            mock.len()
+        ),
+    ]
+}
+
+impl App {
+    pub(super) fn reload_windows(&mut self) {
+        self.health = records::health().unwrap_or_default();
+        self.coverage.clear();
+        if let Some(info) = fs::read_to_string("state/session-info.json")
+            .ok()
+            .and_then(|s| serde_json::from_str::<V>(&s).ok())
+            && let Some(id) = info["window"].as_str().filter(|s| {
+                !s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        {
+            let pin = clean(&info["pin"]);
+            let status = match self.data["build"].as_str() {
+                Some(b) if b == pin => "与服务一致",
+                Some(_) => "与服务不同",
+                None => "服务版本未知",
+            };
+            self.coverage
+                .push(format!("记录的固定版本 {pin}  {status}"));
+            self.coverage
+                .extend(describe_window(id, &format!("state/window-{id}.jsonl")));
+        }
+        for (name, path) in [
+            ("连续性", "state/soak.jsonl"),
+            ("版本", "state/release-soak.jsonl"),
+        ] {
+            self.coverage.extend(describe_window(name, path));
+        }
+    }
+    pub(super) fn reload_local(&mut self) {
+        match self.tab {
+            4 => self.reload_flows(),
+            6 => self.reload_windows(),
+            7 => {
+                self.history = read_history(&self.day).unwrap_or_else(|_| {
+                    vec![json!({"type":"异常","error":"本地记录读取失败，请核验采集日志"})]
+                });
+                self.closing = records::close(Some(&self.day)).unwrap_or_default();
+            }
+            8 => {
+                self.account =
+                    paper::account().unwrap_or_else(|_| json!({"error":"账本损坏，不展示模拟金额"}))
+            }
+            _ => (),
+        }
+    }
+    pub(super) fn history_page(&self, selected: usize) -> Page {
+        let mut p = Page::default();
+        p.head.push((
+            TEAL,
+            format!(
+                "研究档案   {}   [ ] 换日   t 今天   / 搜索角色或事件",
+                self.day
+            ),
+        ));
+        if !self.closing.is_null() {
+            p.head.push((
+                GOLD,
+                format!(
+                    "收盘证据 {}   {}   下一交易日 {}   候选 {}",
+                    history_time(&self.closing["captured"]),
+                    clean(&self.closing["origin"]),
+                    val(&self.closing["plan"]["next"]),
+                    rows(&self.closing["plan"]["plans"]).len()
+                ),
+            ));
+        }
+        for (i, e) in self.history.iter().enumerate() {
+            let kind = clean(&e["type"]);
+            let mut lines = vec![];
+            let (label, color) = match kind.as_str() {
+                "采集" => {
+                    lines.extend(rows(&e["reasons"]).iter().map(val));
+                    for row in rows(&e["screens"]) {
+                        lines.push(format!("{}  {}", val(&row["symbol"]), val(&row["reason"])))
+                    }
+                    for x in rows(&e["plans"]) {
+                        lines.push(format!(
+                            "候选 {}  突破 {}  失效 {}",
+                            val(&x["symbol"]),
+                            val(&x["trigger"]),
+                            val(&x["invalidate"])
+                        ))
+                    }
+                    for x in rows(&e["tracking"]) {
+                        lines.push(format!(
+                            "跟踪 {}  {}",
+                            val(&x["symbol"]),
+                            x["status"].as_str().unwrap_or("等待")
+                        ))
+                    }
+                    if lines.is_empty() {
+                        lines.push("此记录没有逐股原因或跟踪结果".to_owned());
+                    }
+                    (
+                        format!(
+                            "{}  {}  候选 {}",
+                            val(&e["phase"]),
+                            if e["confirmed"] == true {
+                                "已确认"
+                            } else {
+                                "观察"
+                            },
+                            rows(&e["plans"]).len()
+                        ),
+                        BASE,
+                    )
+                }
+                "模型" => {
+                    lines.push(format!(
+                        "事件 {}   Token {}",
+                        val(&e["event"]),
+                        val(&e["tokens"])
+                    ));
+                    lines.push(format!("当时依据  {}", val(&e["input"])));
+                    lines.push(format!("当时结论  {}", val(&e["answer"])));
+                    if e["superseded"] == true {
+                        lines.push("输出到达时快照已失效".into())
+                    }
+                    (
+                        format!(
+                            "{} / {}   {}",
+                            val(&e["role"]),
+                            val(&e["provider"]),
+                            if e["ok"] == true { "完成" } else { "失败" }
+                        ),
+                        if e["ok"] == true { TEAL } else { RED },
+                    )
+                }
+                "chief" => {
+                    lines.push(format!("事件 {}", val(&e["id"])));
+                    lines.push(val(&e["context"]));
+                    lines.push(val(&e["counter"]));
+                    (
+                        format!("P{}  {}", val(&e["priority"]), val(&e["event"])),
+                        GOLD,
+                    )
+                }
+                _ => (val(&e["error"]), RED),
+            };
+            p.list.push((
+                color,
+                format!("{}  {}  {}", history_time(&e["at"]), kind, label),
+            ));
+            if selected == i {
+                p.detail = lines;
+            }
+        }
+        p
+    }
+    pub(super) fn portfolio_page(&self, selected: usize) -> Page {
+        let mut p = Page::default();
+        let a = &self.account;
+        p.head
+            .push((TEAL, "模拟账户  ·  只读  ·  不计费用与滑点".into()));
+        if let Some(error) = a["error"].as_str() {
+            p.head.push((RED, error.into()));
+            return p;
+        }
+        let cash = a["cash_cents"]
+            .as_i64()
+            .map(|v| format!("{:.2}", v as f64 / 100.))
+            .unwrap_or_else(|| "—".into());
+        p.head.push((
+            BASE,
+            format!(
+                "现金 {cash} 元    累计模拟成交 {} 笔    Enter 查看记录",
+                rows(&a["fills"]).len()
+            ),
+        ));
+        if self.expanded {
+            for (i, x) in rows(&a["fills"]).iter().rev().enumerate() {
+                let price = x["price_cents"].as_i64().unwrap_or_default() as f64 / 100.;
+                let qty = val(&x["qty"]);
+                let side = match x["side"].as_str() {
+                    Some("buy") => "买入",
+                    Some("sell") => "卖出",
+                    _ => "未知",
+                };
+                p.list.push((
+                    if side == "买入" { RED } else { TEAL },
+                    format!(
+                        "{}  {}  {side} {qty} 股",
+                        history_time(&x["time"]),
+                        val(&x["symbol"])
+                    ),
+                ));
+                if i == selected {
+                    p.detail.push(format!(
+                        "{}   单价 {price:.2} 元   {qty} 股",
+                        val(&x["time"])
+                    ))
+                }
+            }
+        } else {
+            for (symbol, position) in a["positions"].as_object().into_iter().flatten() {
+                let qty = position["qty"].as_i64().unwrap_or(0);
+                if qty == 0 {
+                    continue;
+                }
+                let locked = if position["day"] == date(now()) {
+                    position["locked"].as_i64().unwrap_or(qty)
+                } else {
+                    0
+                };
+                p.list.push((
+                    BASE,
+                    format!("{symbol}     {qty} 股     今日锁定 {locked} 股"),
+                ));
+                if selected + 1 == p.list.len() {
+                    p.detail.push(format!(
+                        "隔日规则下未锁定 {} 股，实际模拟操作仍需核验日历和价格",
+                        qty.saturating_sub(locked)
+                    ));
+                    if let Some(x) = rows(&self.data["quotes"]["item"])
+                        .iter()
+                        .find(|q| q["thscode"] == *symbol)
+                        && let Some(last) = x["last_price"].as_f64()
+                    {
+                        p.detail.push(format!(
+                            "最近报价 {last:.2} 元   参考市值 {:.2} 元   逐股时间 {}",
+                            last * qty as f64,
+                            when(&x["asof"])
+                        ))
+                    } else {
+                        p.detail.push("缺少价格，暂不估值".into())
+                    }
+                }
+            }
+            if p.list.is_empty() {
+                p.detail.push("当前空仓。此页不会发出任何交易请求。".into());
+            }
+        }
+        p
+    }
+}

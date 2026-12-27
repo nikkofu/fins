@@ -1,6 +1,6 @@
 use super::*;
 const PATH: &str = "state/paper.json";
-fn account() -> Result<V> {
+pub(crate) fn account() -> Result<V> {
     match fs::read_to_string(PATH) {
         Ok(s) => Ok(serde_json::from_str(&s)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

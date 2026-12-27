@@ -9,10 +9,11 @@ impl App {
             p.head.push((TEAL, "键盘帮助  /  ? 返回".into()));
             p.detail = vec![
                 "/ 搜索当前页，Enter 确认，Esc 清除。支持代码、角色、来源和快讯。".into(),
-                "1–7 或 Tab、← → 切换页面".into(),
+                "1–9 或 Tab、← → 切换页面".into(),
                 "↑ ↓ 或 j k 选择记录，Home / End 到首尾".into(),
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
-                "用量页 [ 前一天  ] 后一天  t 今天".into(),
+                "用量与档案页 [ 前一天  ] 后一天  t 今天".into(),
+                "模拟页 Enter 切换持仓和已记账明细，只读".into(),
                 "行情页 + / - 调整日线范围，概览最多显示 90 根".into(),
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
                 "每 3 秒检查本机 feed。退出不会终止后台采集或发起模型调用。".into(),
@@ -511,6 +512,8 @@ impl App {
                     val(&st["neither"])
                 ));
             }
+            7 => return self.history_page(selected),
+            8 => return self.portfolio_page(selected),
             _ => {
                 let h = &self.health;
                 p.head.push((TEAL, "运行监控  /  近 24 小时".into()));

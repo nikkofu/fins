@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (state/"local-flow-levels.csv").write_text(template+"test,601398.SH,2020-01-01,large,,,12345.67\n")
 
     (state/f"{day}-agents.json").write_text(json.dumps(fixture))
+    (state/f"{day}.jsonl").write_text(json.dumps({"time":"2026-12-25T15:11:00+08:00","plan":{"day":day,"phase":"盘后","confirmed":True,"plans":[],"next":"20991231"}})+"\n")
+    (state/"session-info.json").write_text(json.dumps({"window":"test","pin":"123456789012"}))
+    (state/"window-test.jsonl").write_text(json.dumps({"online":True,"at":time.time()})+"\n")
     data=subprocess.check_output([binary,"usage"],cwd=tmp)
     assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
     assert subprocess.check_output([binary,"usage","--json",day],cwd=tmp)==data
@@ -45,8 +48,13 @@ with tempfile.TemporaryDirectory() as tmp:
                           env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
     try:
         check(None,"AI 用量")
-        for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行"],1):
+        for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行","档案","模拟"],1):
             check(str(k).encode()," /   "+title)
+        check(b"8","收盘证据")
+        check(b"7","test   采样中")
+        check(b"9","当前空仓")
+        check(b"\r","暂无记录")
+        assert not (state/"paper.json").exists()
         check(b"5","12345.67")
         check(b"/601398\r","1 / 3")
         check(b"\x1b","详情   1 / 3")
