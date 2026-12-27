@@ -4,7 +4,7 @@ use super::*;
 use chrono::NaiveDate;
 
 pub(super) struct Inspection {
-    symbol: String,
+    pub(super) symbol: String,
     day: Option<NaiveDate>,
 }
 
@@ -124,7 +124,7 @@ impl Inspection {
                 if app.paused { " · 暂停" } else { "" }
             ),
         )];
-        let back = "Enter / Esc 返回   q 退出";
+        let back = "i 来源   Enter / Esc 返回   q 退出";
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "日 K 窗口至少 36 × 14"));
             return finish(out, h, back);
@@ -222,7 +222,7 @@ impl Inspection {
             out,
             h,
             if w >= 72 {
-                "← → 逐日   Home 最早   End 跟随   + / - 缩放   Enter / Esc 返回   q 退出"
+                "← → 逐日  Home 最早  End 跟随  +/- 缩放  i 来源  Esc 返回  q 退出"
             } else {
                 "← → 逐日  +/- 缩放  Esc 返回"
             },

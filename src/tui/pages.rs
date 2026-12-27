@@ -71,6 +71,7 @@ impl App {
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
                 "行情页 Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
                 "图内用 Home 看最早记录，End 跟随最新，Esc 返回".into(),
+                "行情或日 K 中按 i 核对来源、覆盖与有效时间，再按 i 返回".into(),
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
                 "每 3 秒检查本机 feed。退出不会终止后台采集或发起模型调用。".into(),
             ];
@@ -93,7 +94,8 @@ impl App {
                 ));
                 p.head.push((
                     DIM,
-                    "代码             最新       涨跌幅       成交量（股）    Enter 日 K".into(),
+                    "代码             最新       涨跌幅       成交量（股）    Enter 日 K   i 来源"
+                        .into(),
                 ));
                 for q in rows(&d["quotes"]["item"]) {
                     let s = clean(&q["thscode"]);

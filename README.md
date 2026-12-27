@@ -26,7 +26,7 @@ cargo build --release --locked
 |想做什么|命令|
 |---|---|
 |浏览合成样本，不接触本机数据| `./start.sh tui --demo` |
-|浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K |
+|浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K，按 i 核验来源 |
 |按角色核对调用、预留和 Token| `./start.sh usage`，按 Enter 展开 |
 |筛选快讯或任务| `./start.sh tui news` 或 `./start.sh tui agents`，按 / 搜索 |
 |核对采集与验收覆盖| `./start.sh tui health` |

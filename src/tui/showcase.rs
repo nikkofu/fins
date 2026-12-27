@@ -93,7 +93,7 @@ impl App {
         let ts = t.timestamp_millis();
         let mut data = json!({"quotes":raw["quotes"],"plan":plan,"bars":bars,"goal":c.goal,
             "captured":t.to_rfc3339(),"status":"演示 · 未接入真实服务","build":"demo",
-            "breadth":{"up":120,"down":156,"flat":4,"timestamp":ts},
+            "breadth":{"up":120,"down":156,"flat":4,"total":284,"excluded":4,"timestamp":ts},
             "study":replay::study(&c,&bars,t),
             "hot":["示例甲","示例乙","示例丙"],"heatTime":ts,
             "news":[[ts-180000,"示例甲 · 模拟公告发布，等待核验原始文件"],

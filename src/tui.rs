@@ -18,6 +18,7 @@ mod history;
 mod layout;
 mod pages;
 mod showcase;
+mod sources;
 mod validation;
 const TABS: [&str; 9] = [
     "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
@@ -197,6 +198,8 @@ struct App {
     train: bool,
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
+    sources: Option<String>,
+    source_scroll: usize,
     previous: Vec<Line>,
     size: (u16, u16),
     help: bool,
@@ -239,6 +242,7 @@ impl App {
                 self.connected = false;
                 tag.clear();
                 if let Ok(mut d) = desk::payload() {
+                    d["breadth"] = breadth::cached();
                     if let Ok(c) = config() {
                         desk::supplement(&mut d, &c);
                     }
@@ -247,6 +251,9 @@ impl App {
             }
         }
         self.load_screen();
+        if self.sources.is_some() {
+            self.reload_flows();
+        }
         self.checked = now().format("%H:%M:%S").to_string();
         self.reload_day();
         self.reload_local()
@@ -301,6 +308,7 @@ impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
         self.chart = None;
+        self.sources = None;
         self.focused_symbol = None;
         self.train = false;
         self.query.clear();
@@ -423,7 +431,7 @@ pub fn launch(mode: &str) -> Result<()> {
             app.scroll = 0;
             continue;
         }
-        if !app.help && app.chart_key(k.code) {
+        if !app.help && (app.source_key(k.code) || app.chart_key(k.code)) {
             continue;
         }
         match k.code {
@@ -431,6 +439,7 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.editing = true;
                 app.scroll = 0
             }
+            Key::Esc if app.help => app.help = false,
             Key::Esc if !app.help && !app.query.is_empty() => {
                 app.query.clear();
                 app.index = 0;
@@ -451,7 +460,7 @@ pub fn launch(mode: &str) -> Result<()> {
                     _ => 90,
                 }
             }
-            Key::Esc if app.help => app.help = false,
+
             Key::Esc if app.expanded => {
                 app.expanded = false;
                 app.index = 0;
