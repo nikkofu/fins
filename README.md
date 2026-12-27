@@ -31,6 +31,7 @@ cargo build --release --locked
 |浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K，按 i 核验来源 |
 |按角色核对调用、预留和 Token| `./start.sh usage`，按 Enter 展开 |
 |筛选快讯或任务| `./start.sh tui news` 或 `./start.sh tui agents`，按 / 搜索 |
+|一屏核对受测版本、用量和资源缺口| `./start.sh acceptance` |
 |核对采集与验收覆盖| `./start.sh tui health` |
 |查看指定日期证据| `./start.sh tui history 20261225` |
 |查看最近确认的收盘计划| `./start.sh close` |

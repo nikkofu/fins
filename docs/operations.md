@@ -30,6 +30,24 @@ python3 scripts/session.py status
 
 先确认一次采集的权限、时间、字段和额度。run 在前台循环，Ctrl+C 停止。每轮日历、热榜和快讯各一次，另加每个自选标的各一次，间隔两秒。上海时间默认盘前 10 分钟一次，盘中和 15:00 至 15:30 每 5 分钟一次，午休 15 分钟一次，盘后 30 分钟一次，夜间和日历确认的休市日每小时一次。临近时段切换时提前唤醒。按额度调整 fins.toml 并重启。失败指数退避，daily_limited 写入 state/quota，上海日期变化前不再请求。once 和 run 通过文件锁互斥。电脑休眠、断网或退出终端会影响覆盖。持续服务可用 macOS LaunchAgent，ProgramArguments 填 start.sh 绝对路径，设置 RunAtLoad 和 KeepAlive，先确认后台有钥匙串和 Documents 读取权限。未自动注册服务。
 
+## 一屏核对运行验收
+
+```bash
+./start.sh acceptance
+./start.sh acceptance sample01 --json
+```
+
+默认使用托管会话记录的命名窗口，日常模式可回查最近一次。也可指定其他窗口名。只读运行，不请求外部行情，不启动模型、采样器或发布。需要 Python 3.12+ 与当前项目的 Rust 客户端。汇总会显示本机用量，勿将 JSON 原样上传到公开 Issue。
+
+|状态|判断依据|
+|---|---|
+|等待 wait|窗口尚未开始或未满 24 小时，未发现已发生的检查失败|
+|复核 review|已发现缺口、超期、文件核验冲突、缺少必要资源记录或无法完整归属用量。返回码为 2|
+|部分 partial|窗口已经结束，采样器存在未测记录，或回执、实际模型使用证据不足|
+|通过 pass|此命名窗口的检查项均通过。只对受测版本有效|
+
+`candidate_covered` 只有在本地客户端版本等于受测构建且全窗通过时才为 true。命令检查固定副本摘要、独立回归文件与日账本，跨日用量按启动时间切分，不重复合计缓存 Token。它不能证明供应商实际收费、数据授权、策略有效性或项目已经发布。详细原始指标仍用 `scripts/soak.py --report` 查询。
+
 ## 复现离线回归
 
 需要预先安装带 rustfmt 和 Clippy 的 Rust 工具链、Python 3.12 或更新版本、Git 和 Google Chrome。若 Chrome 不在默认路径，设置 CHROME 为可执行文件绝对路径。首次执行 `cargo build --locked --release` 取得并缓存依赖。

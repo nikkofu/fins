@@ -3,6 +3,11 @@ set -eu
 export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 umask 077
 cd "$(dirname "$0")"
+if [[ ${1:-} == acceptance ]]; then
+  shift
+  unset FUYAO_API_KEY TUSHARE_TOKEN GH_TOKEN GITHUB_TOKEN
+  exec python3 -B scripts/acceptance.py "$@"
+fi
 if [[ ${1:-} == verify ]]; then
   unset FUYAO_API_KEY
   exec python3 scripts/verify.py
