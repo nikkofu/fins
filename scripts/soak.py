@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import urllib.request
+import http.client
 
 os.chdir(Path(__file__).resolve().parents[1])
 os.umask(0o077)
@@ -21,13 +21,38 @@ root = Path("state")
 root.mkdir(exist_ok=True)
 log = root / "soak.jsonl"
 def probe():
+    # A plain loopback connection avoids proxy discovery, redirects and SSL context allocation.
+    conn=http.client.HTTPConnection("127.0.0.1",17861,timeout=5)
     try:
-        request = urllib.request.Request("http://127.0.0.1:17861/feed",headers={"X-Fins":"desk"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=5) as r:
-            data=json.load(r)
-        return dict(online=True,build=data.get("build"),ready=data.get("status")=="已同步",bytes=int(r.headers["Content-Length"]),late=time.time()*1000>data.get("due",0)+120000)
-    except (OSError,ValueError,TypeError,KeyError):
-        return dict(online=False)
+        conn.request("GET","/feed",headers={"X-Fins":"desk","Connection":"close"})
+        with conn.getresponse() as response:
+            length=int(response.getheader("Content-Length","0"))
+            if response.status!=200 or not 0<length<=4_194_304:
+                return {"online":False}
+            raw=response.read(length)
+            if len(raw)!=length:
+                return {"online":False}
+        data=json.loads(raw)
+        if not isinstance(data,dict) or not valid_build(data.get("build")):
+            return {"online":False}
+        due=data.get("due")
+        if not isinstance(data.get("status"),str) or type(due) is not int:
+            return {"online":False}
+        return dict(online=True,build=data["build"],ready=data["status"]=="已同步",
+                    bytes=length,late=time.time()*1000>due+120000)
+    except (OSError,http.client.HTTPException,ValueError,TypeError,RecursionError):
+        return {"online":False}
+    finally:
+        conn.close()
+
+
+def sampler_memory():
+    try:
+        return int(subprocess.check_output(["/bin/ps","-o","rss=","-p",str(os.getpid())],
+                                           timeout=3,stderr=subprocess.DEVNULL))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+
 
 def fixture(point):
     build=point.get("build")
@@ -223,6 +248,8 @@ def named_window(path,expected,ac):
         while True:
             now=time.time()
             point=dict(at=now,expected=expected,**probe())
+            point["sampler_pid"]=os.getpid()
+            point["sampler_kib"]=sampler_memory()
             point["power"]=power_source()
             point["ac_guard"]=guard is not None and guard.poll() is None
             slot=int((now-start)//3600)

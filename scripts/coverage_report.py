@@ -146,6 +146,18 @@ def report(log, *, recovery=False):
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
     expected_build=samples[0].get("expected")
+    monitors=[]
+    for sample in samples:
+        pid=sample.get("sampler_pid")
+        rss=sample.get("sampler_kib")
+        if number(pid) and number(rss):
+            if not monitors or monitors[-1][0]!=pid:
+                monitors.append((pid,[]))
+            monitors[-1][1].append(rss)
+    stats["sampler_rss_kib"]=[{"observations":len(series),"first":series[0],
+                              "last":series[-1],"peak":max(series)}
+                             for _,series in monitors]
+    stats["unmeasured_sampler_samples"]=len(samples)-sum(len(series) for _,series in monitors)
     if valid_build(expected_build):
         stats["ac_samples"]=sum(p.get("power")=="ac" for p in samples)
         stats["battery_samples"]=sum(p.get("power")=="battery" for p in samples)

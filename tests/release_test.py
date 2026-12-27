@@ -52,7 +52,7 @@ class Pin(unittest.TestCase):
             def probe():return dict(ready=True,online=True,build=ID,late=False)
             with patch.object(soak,"verified",return_value=True),patch.object(soak,"fixture",return_value=Path(tmp)), \
                 patch.object(soak.time,"sleep",tick),patch.object(soak.time,"time",lambda:clock[0]), \
-                patch.object(soak,"power_source",return_value="ac"),patch.object(soak,"probe",probe), \
+                patch.object(soak,"power_source",return_value="ac"),patch.object(soak,"sampler_memory",return_value=40),patch.object(soak,"probe",probe), \
                 patch.object(soak,"benchmark",return_value=dict(browser_ok=True,browser_kib=100)), \
                 patch.object(soak,"mock_cli",return_value=True):
                 soak.named_window(path,ID,False)
