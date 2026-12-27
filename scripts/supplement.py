@@ -30,35 +30,57 @@ def atomic(path,text):
     os.replace(stream.name,path)
 
 
-def closed_day(checked,symbols):
-    """Only admit same-day supplements after the local close evidence agrees."""
+def close_evidence(checked,symbols):
+    """One self-contained local snapshot. Never stitch dates or quotes across files."""
+    if checked.tzinfo is None:return None
+    checked=checked.astimezone(SH)
     day=checked.strftime("%Y%m%d")
-    if checked.hour<15:
-        return False
-    try:
-        data=json.loads((STATE/f"{day}.json").read_text())
-        plan=data["plan"]
-        if plan["day"]!=day or plan["confirmed"] is not True:
-            return False
-        capture=dt.datetime.fromisoformat(data["captured"])
-        if capture.tzinfo is None or capture>checked or capture.astimezone(SH).date()!=checked.date():
-            return False
-        if capture.astimezone(SH).hour<15:
-            return False
-        inputs=data["inputs"]
-        if not any(row.get("date")==day for row in inputs["calendar"]["item"]):
-            return False
-        quotes=inputs["quotes"]["item"]
-        if len(quotes)!=len(symbols) or {row["thscode"] for row in quotes}!=set(symbols):
-            return False
-        for row in quotes:
-            stamp=dt.datetime.fromtimestamp(row["asof"]/1000,SH)
-            if (stamp.date()!=checked.date() or stamp.hour<15 or
-                    stamp>capture+dt.timedelta(seconds=10) or not row["volume"]>0):
-                return False
-        return True
-    except (OSError,ValueError,KeyError,TypeError,OverflowError,AttributeError):
-        return False
+    if checked.hour<15:return None
+    for suffix,kind in (("-close","archive"),("","latest")):
+        path=STATE/f"{day}{suffix}.json"
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>4_194_304:continue
+            data=json.loads(path.read_text())
+            plan=data["plan"]
+            if plan["day"]!=day or plan["confirmed"] is not True or plan["open"] is not True:
+                continue
+            capture=dt.datetime.fromisoformat(data["captured"])
+            if capture.tzinfo is None or capture>checked:continue
+            capture=capture.astimezone(SH)
+            if capture.date()!=checked.date() or capture.hour<15:continue
+            inputs=data if suffix else data["inputs"]
+            calendar=inputs["calendar"] if suffix else inputs["calendar"]["item"]
+            available={r["date"] for r in calendar}
+            if not all(re.fullmatch("[0-9]{8}",v) for v in available):continue
+            for session in available:
+                dt.date.fromisoformat(session)
+            if day not in available or plan["next"]!=min(d for d in available if d>day):continue
+            quotes=inputs["quotes"]["item"]
+            if len(quotes)!=len(symbols) or {row["thscode"] for row in quotes}!=set(symbols):
+                continue
+            valid=True
+            for row in quotes:
+                at=row["asof"]
+                if type(at) is not int:valid=False;break
+                stamp=dt.datetime.fromtimestamp(at/1000,SH)
+                values=[row[key] for key in ("last_price","high_price","low_price","volume","price_change_ratio_pct")]
+                price,high,low,volume,_=values
+                if (stamp.date()!=checked.date() or stamp.hour<15 or
+                        stamp>capture+dt.timedelta(seconds=10) or
+                        any(type(v) not in (int,float) or not math.isfinite(v) for v in values)
+                        or not 0<low<=price<=high or volume<=0):
+                    valid=False
+                    break
+            if (valid and type(inputs["quotes"]["timestamp"]) is int
+                    and inputs["quotes"]["timestamp"]==min(r["asof"] for r in quotes)):
+                return {"kind":kind,"captured":capture.isoformat(),"next":plan["next"]}
+        except (OSError,ValueError,KeyError,TypeError,OverflowError,AttributeError):
+            continue
+    return None
+
+
+def closed_day(checked,symbols):
+    return close_evidence(checked,symbols) is not None
 
 
 def validate_bars(rows,today):
@@ -478,10 +500,11 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
 def refresh(mode,symbols):
     checked=dt.datetime.now(SH)
     full=STATE/"history.json"
-    primary=json.loads(full.read_text()) if full.exists() else {}
-    closed=closed_day(checked,symbols)
+    primary=json.loads(full.read_text()) if mode in ("daily","all") and full.exists() else {}
+    close=close_evidence(checked,symbols)
+    closed=close is not None
     exclusive_end=checked.date()+dt.timedelta(days=int(closed))
-    meta={"checked":checked.isoformat(),"days":{},"errors":[],"close_verified":closed,
+    meta={"checked":checked.isoformat(),"days":{},"errors":[],"close_verified":closed,"close_evidence":close,
           "latest_allowed":str(exclusive_end-dt.timedelta(days=1))}
     if mode in ("daily","all"):
         fetch_daily(symbols,checked,exclusive_end,primary,meta)
@@ -497,7 +520,7 @@ def refresh(mode,symbols):
             except (OSError,ValueError,TypeError,AttributeError):pass
         status={"checked":meta["checked"],"latest_allowed":meta["latest_allowed"],
             "attempts":meta["attempts"],"last_requested":requested,
-            "close_verified":closed,"result":meta.get("flow"),
+            "close_verified":closed,"close_evidence":close,"result":meta.get("flow"),
             "issues":[e[-1] for e in meta["errors"] if "eastmoney" in e]}
         atomic(path,json.dumps(status))
     atomic(STATE/"supplement-status.json",json.dumps(meta))

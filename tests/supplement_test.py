@@ -92,9 +92,10 @@ class ProviderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(s,"STATE",Path(d)):
             path=s.STATE/"20261225.json"
             def check(asof=stamp,day="20261225",confirmed=True,expected=("A",),captured=now):
-                data=dict(captured=captured.isoformat(),plan=dict(day="20261225",confirmed=confirmed),
-                     inputs=dict(calendar=dict(item=[dict(date=day)]),
-                           quotes=dict(item=[dict(thscode="A",asof=asof,volume=1)])))
+                data=dict(captured=captured.isoformat(),plan=dict(day="20261225",open=True,confirmed=confirmed,next="20261228"),
+                     inputs=dict(calendar=dict(item=[dict(date=day),dict(date="20261228")]),
+                           quotes=dict(timestamp=asof,item=[dict(thscode="A",asof=asof,volume=1,last_price=5,
+                              high_price=6,low_price=4,price_change_ratio_pct=1)])))
                 path.write_text(json.dumps(data))
                 return s.closed_day(now,expected)
             self.assertFalse(s.closed_day(now,["A"]))
@@ -106,6 +107,31 @@ class ProviderTest(unittest.TestCase):
             self.assertFalse(check(asof=stamp+11000))
             self.assertFalse(check(captured=now+dt.timedelta(seconds=1)))
             self.assertFalse(s.closed_day(now-dt.timedelta(hours=1),["A"]))
+    def test_close_stands_alone_after_degraded_collection(self):
+        now=dt.datetime(2026,12,25,16,0,tzinfo=s.SH)
+        prior=now-dt.timedelta(minutes=30)
+        stamp=int(prior.timestamp()*1000)
+        quote=dict(thscode="A",asof=stamp,volume=5,last_price=3,high_price=4,low_price=2,price_change_ratio_pct=1)
+        data=dict(captured=prior.isoformat(),plan=dict(day="20261225",open=True,confirmed=True,next="20261228"),
+                  calendar=[dict(date="20261225"),dict(date="20261228")],quotes=dict(timestamp=stamp,item=[quote]))
+        with tempfile.TemporaryDirectory() as d,patch.object(s,"STATE",Path(d)):
+            p=s.STATE/"20261225-close.json"
+            (s.STATE/"20261225.json").write_text(json.dumps({"plan":{"confirmed":False}}))
+            p.write_text(json.dumps(data))
+            self.assertEqual(s.close_evidence(now,["A"])["kind"],"archive")
+            self.assertTrue(s.closed_day(now.astimezone(dt.timezone.utc),["A"]))
+            self.assertFalse(s.closed_day(now-dt.timedelta(hours=1),["A"]))
+            self.assertFalse(s.closed_day(now,["A","B"]))
+            for invalid in (
+                dict(calendar=[{"date":"20261225"}]),dict(calendar=[{"date":"20261228"}]),
+                dict(plan={**data["plan"],"next":"20261229"}),dict(quotes=dict(timestamp=stamp+1,item=[quote])),
+                dict(quotes=dict(timestamp=stamp,item=[{**quote,"last_price":8}])),
+                dict(quotes=dict(timestamp=stamp,item=[{**quote,"volume":True}]))):
+                p.write_text(json.dumps({**data,**invalid}))
+                self.assertFalse(s.closed_day(now,["A"]))
+            p.rename(s.STATE/"20261225.jsonl")
+            self.assertFalse(s.closed_day(now,["A"]))
+
     def test_same_day_only_after_close(self):
         day=dt.date(2026,12,25)
         row={"日期":day,"主力净流入-净额":9}

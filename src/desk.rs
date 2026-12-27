@@ -120,11 +120,73 @@ fn local_json(path: &str) -> V {
         .unwrap_or_default()
 }
 
+// A degraded later refresh may replace the live plan. Only a self-contained
+// same-day receipt can still authorize a same-day supplemental series.
+fn verified_close(receipt: &V, c: &Config, t: Time) -> bool {
+    let day = date(t);
+    let Some(at) = receipt["captured"]
+        .as_str()
+        .and_then(|x| x.parse::<Time>().ok())
+        .map(|v| v.with_timezone(t.offset()))
+    else {
+        return false;
+    };
+    if at > t || at.hour() < 15 || date(at) != day {
+        return false;
+    }
+    let inputs = if receipt["inputs"].is_object() {
+        &receipt["inputs"]
+    } else {
+        receipt
+    };
+    let calendar = &inputs["calendar"];
+    let dates = if calendar.is_array() {
+        rows(calendar)
+    } else {
+        rows(&calendar["item"])
+    };
+    let next = dates
+        .iter()
+        .filter_map(|x| x["date"].as_str())
+        .filter(|x| *x > day.as_str())
+        .min();
+    if dates.iter().any(|x| {
+        x["date"]
+            .as_str()
+            .is_none_or(|d| d.len() != 8 || chrono::NaiveDate::parse_from_str(d, "%Y%m%d").is_err())
+    }) || !dates.iter().any(|x| x["date"] == day)
+        || next.is_none()
+        || receipt["plan"]["next"] != json!(next)
+        || receipt["plan"]["day"] != day
+        || receipt["plan"]["confirmed"] != true
+        || receipt["plan"]["open"] != true
+    {
+        return false;
+    }
+    let q = &inputs["quotes"];
+    let items = rows(&q["item"]);
+    items.len() == c.symbols.len()
+        && items.iter().filter_map(|x| x["asof"].as_i64()).min() == q["timestamp"].as_i64()
+        && c.symbols.iter().all(|s| {
+            items.iter().any(|row| {
+                row["thscode"] == *s
+                    && screen::valid_bar(row).is_some()
+                    && stamp(&row["asof"]).is_some_and(|x| {
+                        date(x) == day && x.hour() >= 15 && x <= at + Duration::seconds(10)
+                    })
+            })
+        })
+}
+
 pub fn supplement(data: &mut V, c: &Config) {
     let extra = local_json("state/supplement-daily.json");
     let attempts = local_json("state/supplement-daily-status.json");
     let t = now();
-    let confirmed = data["plan"]["confirmed"] == true && data["plan"]["day"] == date(t);
+    let confirmed = t.hour() >= 15
+        && data["plan"]["day"] == date(t)
+        && extra["data"].is_object()
+        && (verified_close(&local_json(&format!("state/{}-close.json", date(t))), c, t)
+            || verified_close(&local_json(&format!("state/{}.json", date(t))), c, t));
     for s in &c.symbols {
         let alt = &extra["data"][s];
         let checked = alt.get("checked").unwrap_or(&extra["checked"]);
@@ -245,6 +307,32 @@ fn route(
 #[cfg(test)]
 mod routing {
     use super::*;
+    #[test]
+    fn later_failure_does_not_combine_unrelated_close_fragments() {
+        let t: Time = "2026-12-25T15:30:00+08:00".parse().unwrap();
+        let c: Config = toml::from_str(include_str!("../fins.example.toml")).unwrap();
+        let input = demo(&c, t);
+        let plan = analyze(&c, &input, t).unwrap().1;
+        let latest = json!({"captured":t.to_rfc3339(),"plan":plan,"inputs":input});
+        let archive = json!({"captured":t.to_rfc3339(),"plan":plan,"calendar":input["calendar"]["item"],"quotes":input["quotes"]});
+        assert!(verified_close(&latest, &c, t));
+        assert!(verified_close(&archive, &c, t));
+        assert!(!verified_close(&archive, &c, t - Duration::seconds(1)));
+        assert!(!verified_close(&archive, &c, t + Duration::days(1)));
+        for (pointer, value) in [
+            ("/plan/next", json!("20261229")),
+            ("/calendar", V::Null),
+            ("/quotes/timestamp", V::Null),
+            ("/quotes/item/1/asof", json!(0)),
+            ("/quotes/item/1/volume", json!(0)),
+            ("/quotes/item/1/thscode", json!(c.symbols[0])),
+        ] {
+            let mut changed = archive.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(!verified_close(&changed, &c, t), "{pointer}");
+        }
+    }
+
     #[test]
     fn routes() {
         let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
