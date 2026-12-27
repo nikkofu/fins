@@ -4,6 +4,12 @@ use std::fs::TryLockError;
 use std::path::Path;
 
 pub fn busy(path: &str) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+        _ => (),
+    }
     let f = match fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         other => other?,
@@ -14,7 +20,7 @@ pub fn busy(path: &str) -> Result<bool> {
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }
-fn recognized(feed: &V) -> bool {
+pub(crate) fn recognized(feed: &V) -> bool {
     feed["status"].is_string()
         && feed["due"].as_i64().is_some()
         && feed["build"].as_str().is_some_and(|s| {
@@ -23,6 +29,32 @@ fn recognized(feed: &V) -> bool {
         && feed["flows"].is_array()
         && feed["notes"].is_object()
         && feed["study"].is_object()
+}
+fn same_snapshot(data: &V, saved: &V) -> bool {
+    data["captured"].is_string()
+        && data["captured"] == saved["captured"]
+        && data["plan"].is_object()
+        && data["plan"] == saved["plan"]
+        && data["quotes"]["item"].is_array()
+        && data["quotes"] == saved["inputs"]["quotes"]
+}
+
+pub(crate) fn matches_local(data: &V) -> bool {
+    let Some(at) = data["captured"]
+        .as_str()
+        .and_then(|s| s.parse::<Time>().ok())
+    else {
+        return false;
+    };
+    let day = date(at.with_timezone(now().offset()));
+    if data["plan"]["day"] != day || !busy("state/writer.lock").unwrap_or(false) {
+        return false;
+    }
+    let path = format!("state/{day}.json");
+    provider::read_limited(Path::new(&path), 4_194_304)
+        .ok()
+        .and_then(|s| serde_json::from_str::<V>(&s).ok())
+        .is_some_and(|v| same_snapshot(data, &v))
 }
 fn fetch() -> Result<V> {
     let mut tag = String::new();
@@ -39,16 +71,8 @@ pub fn attach() -> Result<()> {
     }
     let view =
         fetch().map_err(|_| "已有采集进程，但研究台不可用。请运行 ./start.sh doctor 检查")?;
-    if !busy("state/writer.lock")? {
-        return Err("服务已退出，请重试".into());
-    }
-    if let Some(capture) = view["captured"].as_str() {
-        let snapshot = desk::payload()?;
-        if snapshot["captured"] != capture {
-            return Err(
-                "本机服务与当前目录的快照时间不同，请检查是否在更新或打开了其他项目".into(),
-            );
-        }
+    if !matches_local(&view) {
+        return Err("服务与本目录的快照不一致，请检查是否在更新或打开了其他项目".into());
     }
     println!("复用已有 Fins 服务  http://{}/", live::HOST);
     if env::var_os("FINS_HEADLESS").is_none()
@@ -97,7 +121,7 @@ pub fn doctor() -> Result<()> {
     let capture = view["captured"]
         .as_str()
         .and_then(|x| x.parse::<Time>().ok());
-    let matches = desk::payload().is_ok_and(|local| local["captured"] == view["captured"]);
+    let matches = matches_local(&view);
     let fresh = next + Duration::minutes(2) > now();
     let status = match view["status"].as_str() {
         Some("已同步") => "已同步",
@@ -212,9 +236,7 @@ pub fn status() -> Result<()> {
     if !writer {
         println!("服务   本目录未检测到采集进程");
     } else if let Ok(view) = fetch() {
-        if view["captured"].is_string()
-            && desk::payload().is_ok_and(|d| d["captured"] == view["captured"])
-        {
+        if matches_local(&view) {
             for line in service_status(&view, t) {
                 println!("{line}");
             }
@@ -250,4 +272,18 @@ fn status_separates_idle_closed_and_stale() {
     assert!(expired.contains("采集超期") && !expired.contains("模型运行"));
     v["agents"]["captured"] = json!("previous");
     assert!(service_status(&v, t).join(" ").contains("暂无可核对"));
+}
+
+#[test]
+fn same_timestamp_does_not_prove_workspace_ownership() {
+    let local = json!({"captured":"now","inputs":{"quotes":{"item":[{"price":10}]}},"plan":{"day":"20261227"}});
+    let mut view =
+        json!({"captured":"now","quotes":local["inputs"]["quotes"],"plan":local["plan"]});
+    assert!(same_snapshot(&view, &local));
+    view["plan"]["day"] = json!("20261228");
+    assert!(!same_snapshot(&view, &local));
+    view["plan"] = local["plan"].clone();
+    view["quotes"]["item"][0]["price"] = json!(11);
+    assert!(!same_snapshot(&view, &local));
+    assert!(!same_snapshot(&V::Null, &V::Null));
 }

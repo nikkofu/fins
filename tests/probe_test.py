@@ -1,4 +1,5 @@
 import http.client
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import soak
+import loopback
 
 
 class Probe(unittest.TestCase):
@@ -15,7 +17,8 @@ class Probe(unittest.TestCase):
         data={"build":"1234abcd5678","status":"已同步","due":300000,
               "quotes":{"ticker":"private"}}
         payload=json.dumps(data).encode()
-        with patch.object(soak.http.client,"HTTPConnection") as factory, patch.object(soak.time,"time",return_value=60):
+        with patch.object(loopback.http.client,"HTTPConnection") as factory, patch.object(soak.time,"time",return_value=60), \
+                patch.object(loopback,"writer",return_value=True),patch.object(loopback,"matches",return_value=True):
             c=factory.return_value
             stream=c.getresponse.return_value.__enter__.return_value
             stream.getheader.return_value=str(len(payload))
@@ -39,6 +42,39 @@ class Probe(unittest.TestCase):
             self.assertFalse(soak.probe()["online"])
             self.assertEqual(factory.call_count,7)
             self.assertEqual(c.close.call_count,7)
+
+    def test_working_directory_requires_active_matching_writer(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(loopback.http.client,"HTTPConnection") as client:
+            root=Path(tmp)
+            data=dict(captured="2026-01-01T18:10:00+00:00",plan=dict(day="20260102",confirmed=False),
+                      quotes=dict(item=[{"ticker":"PRIVATE","price":101}]),status="已同步",due=1000,build="123456789abc")
+            raw=json.dumps(data).encode()
+            response=client.return_value.getresponse.return_value.__enter__.return_value
+            response.status=200
+            response.getheader.return_value=str(len(raw))
+            response.read.return_value=raw
+            self.assertIsNone(loopback.metadata(root,1))
+            self.assertEqual(list(root.iterdir()),[])
+            lock=root/"writer.lock"
+            local=root/"20260102.json"
+            with lock.open("wb") as writer:
+                self.assertIsNone(loopback.metadata(root,1))
+                client.assert_not_called()
+                fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                self.assertIsNone(loopback.metadata(root,1))
+                snapshot=dict(captured=data["captured"],plan=data["plan"],inputs=dict(quotes=data["quotes"]))
+                local.write_text(json.dumps(snapshot))
+                view=loopback.metadata(root,1)
+                self.assertEqual(view["status"],"已同步")
+                self.assertNotIn("PRIVATE",json.dumps(view))
+                for key,value in (("captured","changed"),("plan",{}),("inputs",dict(quotes={"item":[]}))):
+                    local.write_text(json.dumps({**snapshot,key:value}))
+                    self.assertIsNone(loopback.metadata(root,1))
+                local.write_text(json.dumps(snapshot))
+                local.rename(root/"archive")
+                local.symlink_to(root/"archive")
+                self.assertIsNone(loopback.metadata(root,1))
+            self.assertIsNone(loopback.metadata(root,1))
 
     def test_memory_is_segmented_not_backfilled(self):
         with tempfile.TemporaryDirectory() as tmp:

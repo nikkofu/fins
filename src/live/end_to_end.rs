@@ -103,6 +103,25 @@ fn exercise() -> Result<()> {
         assert_eq!(current["flows"][0]["covered"], 1);
         assert_eq!(current["plan"]["screens"].as_array().unwrap().len(), 3);
     }
+    let mut workspace_tag = String::new();
+    assert!(tui::workspace_feed(&mut workspace_tag, &V::Null, addr).is_err());
+    let writer = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("state/writer.lock")?;
+    writer.try_lock()?;
+    let saved = tui::workspace_feed(&mut workspace_tag, &V::Null, addr)?.unwrap();
+    assert!(tui::workspace_feed(&mut workspace_tag, &saved, addr)?.is_none());
+    let local = "state/20261225.json";
+    let raw = fs::read_to_string(local)?;
+    let mut other: V = serde_json::from_str(&raw)?;
+    other["inputs"]["quotes"]["item"][0]["volume"] = json!(123);
+    save(local, &other.to_string())?;
+    assert!(tui::workspace_feed(&mut workspace_tag, &saved, addr).is_err());
+    assert!(tui::workspace_feed(&mut String::new(), &V::Null, addr).is_err());
+    save(local, &raw)?;
+    drop(writer);
+    assert!(tui::workspace_feed(&mut workspace_tag, &saved, addr).is_err());
     // A pre-connected browser socket may not yet have sent its request.
     let idle = [
         TcpStream::connect(addr)?,

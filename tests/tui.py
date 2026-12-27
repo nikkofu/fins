@@ -122,6 +122,26 @@ with tempfile.TemporaryDirectory() as tmp:
         proc.wait()
         os.close(master)
         os.close(slave)
+# An empty second checkout cannot claim the local port's feed, even while a
+# different checkout has a live service running. This test never opens a port.
+with tempfile.TemporaryDirectory() as tmp:
+    master,slave=pty.openpty()
+    before=termios.tcgetattr(slave)
+    resize(118,26)
+    proc=subprocess.Popen([binary,"tui"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+    try:
+        check(None,"离线缓存")
+        check(b"3","离线状态无法确认")
+        check(b"q","\x1b[?1049l")
+        assert proc.wait(timeout=3)==0
+        assert termios.tcgetattr(slave)==before
+        assert not list(Path(tmp).iterdir())
+    finally:
+        if proc.poll() is None:proc.kill()
+        proc.wait()
+        os.close(master)
+        os.close(slave)
 # Any accidental file access in the demonstration would block on a FIFO.
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp)

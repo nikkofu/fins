@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import http.client
+import loopback
 
 os.chdir(Path(__file__).resolve().parents[1])
 os.umask(0o077)
@@ -21,29 +21,10 @@ root = Path("state")
 root.mkdir(exist_ok=True)
 log = root / "soak.jsonl"
 def probe():
-    # A plain loopback connection avoids proxy discovery, redirects and SSL context allocation.
-    conn=http.client.HTTPConnection("127.0.0.1",17861,timeout=5)
-    try:
-        conn.request("GET","/feed",headers={"X-Fins":"desk","Connection":"close"})
-        with conn.getresponse() as response:
-            length=int(response.getheader("Content-Length","0"))
-            if response.status!=200 or not 0<length<=4_194_304:
-                return {"online":False}
-            raw=response.read(length)
-            if len(raw)!=length:
-                return {"online":False}
-        data=json.loads(raw)
-        if not isinstance(data,dict) or not valid_build(data.get("build")):
-            return {"online":False}
-        due=data.get("due")
-        if not isinstance(data.get("status"),str) or type(due) is not int:
-            return {"online":False}
-        return dict(online=True,build=data["build"],ready=data["status"]=="已同步",
-                    bytes=length,late=time.time()*1000>due+120000)
-    except (OSError,http.client.HTTPException,ValueError,TypeError,RecursionError):
-        return {"online":False}
-    finally:
-        conn.close()
+    data=loopback.metadata(root,5)
+    if not data or not valid_build(data["build"]):return {"online":False}
+    return dict(online=True,build=data["build"],ready=data["status"]=="已同步",
+                bytes=data["size"],late=time.time()*1000>data["due"]+120000)
 
 
 def sampler_memory():

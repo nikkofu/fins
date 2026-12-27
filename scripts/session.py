@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import tempfile
-import http.client
+import loopback
 import release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,24 +49,9 @@ def active():
 
 
 def status():
-    conn=http.client.HTTPConnection("127.0.0.1",17861,timeout=3)
-    try:
-        conn.request("GET","/feed",headers={"X-Fins":"desk","Connection":"close"})
-        with conn.getresponse() as response:
-            length=int(response.getheader("Content-Length","0"))
-            if response.status!=200 or not 0<length<=4_194_304:
-                raise ValueError("unexpected response")
-            raw=response.read(length)
-        if len(raw)!=length:raise ValueError("truncated response")
-        feed=json.loads(raw)
-        if not isinstance(feed,dict):raise ValueError("invalid feed")
-        service=feed.get("status","unknown")
-        build=feed.get("build","unverified")
-    except (OSError,http.client.HTTPException,TypeError,ValueError,RecursionError):
-        service="unreachable"
-        build=None
-    finally:
-        conn.close()
+    view=loopback.metadata(STATE,3)
+    service=view["status"] if view else "unreachable"
+    build=view["build"] if view else None
     config=active()
     print(json.dumps(dict(supervisor=supervisor_pid(),feed=service,
           pin=config.get("pin"),window=config.get("window"),

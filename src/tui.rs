@@ -58,8 +58,27 @@ impl Drop for Terminal {
         let _ = terminal::disable_raw_mode();
     }
 }
-fn feed(tag: &mut String) -> Result<Option<V>> {
-    feed_at(tag, SERVER.parse()?)
+pub(crate) fn workspace_feed(
+    tag: &mut String,
+    cached: &V,
+    server: std::net::SocketAddr,
+) -> Result<Option<V>> {
+    if !diagnostics::busy("state/writer.lock")? {
+        return Err("本目录无服务".into());
+    }
+    let was_empty = tag.is_empty();
+    let view = feed_at(tag, server)?;
+    match &view {
+        Some(data)
+            if !tag.is_empty()
+                && diagnostics::recognized(data)
+                && diagnostics::matches_local(data) =>
+        {
+            Ok(view)
+        }
+        None if !was_empty && diagnostics::matches_local(cached) => Ok(None),
+        _ => Err("服务与本目录的行情快照不匹配".into()),
+    }
 }
 pub(crate) fn feed_at(tag: &mut String, server: std::net::SocketAddr) -> Result<Option<V>> {
     if !server.ip().is_loopback() {
@@ -230,7 +249,11 @@ impl App {
         let live = if self.offline {
             Err("离线".into())
         } else {
-            feed(tag)
+            workspace_feed(
+                tag,
+                &self.data,
+                SERVER.parse().expect("fixed loopback address"),
+            )
         };
         match live {
             Ok(next) => {
@@ -248,6 +271,8 @@ impl App {
                         desk::supplement(&mut d, &c);
                     }
                     self.data = d
+                } else {
+                    self.data = V::Null;
                 }
             }
         }
@@ -263,7 +288,8 @@ impl App {
         if !self.data["quotes"]["item"].is_array() {
             return;
         }
-        if !self.data["plan"]["screens"].is_array()
+        if !self.connected
+            && !self.data["plan"]["screens"].is_array()
             && let Ok(c) = config()
         {
             self.data["plan"]["screens"] = json!(screen::reasons(&c, &self.data["quotes"]));
