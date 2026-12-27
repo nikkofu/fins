@@ -14,6 +14,16 @@ checks = """
 function assert(value){if(!value)throw Error('failed')}
 listTest();
 function listTest(){
+ const mission={roles:['risk'],at:'2026-12-25T15:05:00+08:00',approval:true,reset:'自选已变化',
+    due:Date.now()+60000,scope:{schema:1,day:'20261225',next:'20261228',
+    rules:{symbols:['X'],min_gain:0.5,max_gain:4,min_position:0.75,min_breadth:0.5}}};
+ const board={chief:mission,items:[],captured:mission.at};
+ showAgents(board);
+ assert(!$('#scope').hidden && $('#scope').textContent.includes('自选已变化') &&
+    $('#scope').textContent.includes('待人工确认') && $('#scope').textContent.includes('20261228'));
+ mission.due=Date.now()-10;freshness();
+ assert($('#scope').textContent.includes('已过期'));
+ showAgents(null);
  document.querySelectorAll('#watch button')[1].click();
  document.querySelector('#ranges button').click();
  draw();assert(count===30 && bars.length===150);

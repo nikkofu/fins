@@ -73,6 +73,18 @@ fn settings(legacy: bool) -> Result<Settings> {
     validate(&s)?;
     Ok(s)
 }
+fn routes(s: &Settings) -> V {
+    let mut out = json!({"max_input_chars":s.max_input_chars});
+    for role in ["risk", "strategy"] {
+        if let Some(r) = s.agents.get(role).filter(|r| r.enabled) {
+            out[role] = json!({"provider":r.provider,"model":r.model,"thinking":r.thinking,"ttl":r.ttl,"timeout":r.timeout});
+        }
+    }
+    out
+}
+pub fn current_routes(legacy: bool) -> Result<V> {
+    Ok(routes(&settings(legacy)?))
+}
 fn validate(s: &Settings) -> Result<()> {
     if !(1..=8).contains(&s.max_parallel)
         || s.daily_calls > 500
@@ -380,7 +392,7 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
             } else {
                 plan["reasons"].to_string()
             },
-            close,
+            close && n > 0,
         ),
         (
             "risk",
@@ -480,6 +492,15 @@ fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
     dispatch_if(s, d, display, &|| true)
 }
 fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> bool) -> Result<()> {
+    dispatch_at(s, d, display, valid, now())
+}
+fn dispatch_at(
+    s: &Settings,
+    d: &V,
+    display: &impl Fn(V),
+    valid: &impl Fn() -> bool,
+    t: Time,
+) -> Result<()> {
     if !valid() {
         return Ok(());
     }
@@ -516,7 +537,7 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
     if !valid() {
         return Ok(());
     }
-    let mission = chief::record(d)?;
+    let mission = chief::record(d, &routes(s), t)?;
     board["chief"] = mission.clone();
     let mut queue = Vec::new();
     for (i, (name, mut note, mut ready)) in evidence(d).into_iter().enumerate() {
@@ -595,6 +616,10 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
                     at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
                 });
         }
+        let sensitive = matches!(name, "risk" | "strategy");
+        if sensitive && (mission["approval"] != true || !mission["blocked"].is_null()) {
+            ready = false;
+        }
         let approval =
             name == "strategy" && mission["approval"] == true && mission["decision"] != "approve";
         if approval {
@@ -608,15 +633,18 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
             row["thinking"] = json!(r.thinking);
             row["ttl"] = json!(r.ttl);
             row["timeout"] = json!(r.timeout);
-            if ready {
+            if ready && sensitive && note.chars().count() > s.max_input_chars {
+                row["status"] = json!("依据超长，暂停推理");
+            } else if ready {
                 let prev = &state["cache"][name];
                 let same_case =
-                    !matches!(name, "risk" | "strategy") || prev["event"] == mission["id"];
+                    !sensitive || (prev["event"] == mission["id"] && prev["input"] == note);
                 if !same_case && cached(prev, r, now().timestamp()) {
                     row["status"] = json!("新事件等待冷却");
                 } else if same_case
                     && (cached(prev, r, now().timestamp())
-                        || (prev["ok"] == true
+                        || (!sensitive
+                            && prev["ok"] == true
                             && prev["input"] == note
                             && prev["provider"] == r.provider
                             && prev["model"] == r.model
@@ -639,7 +667,9 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
                 }
             }
         }
-        if approval {
+        if sensitive && !mission["blocked"].is_null() {
+            row["status"] = json!("待核验证据");
+        } else if approval {
             row["status"] = json!(if mission["decision"] == "reject" {
                 "人工驳回"
             } else {
@@ -913,23 +943,56 @@ mod simulation {
         s.cost_per_call.insert("agy".into(), 5);
         dispatch(&s, &d, &display).unwrap();
         assert_eq!(history.borrow().last().unwrap()["calls"], 3);
-        let mut after = d.clone();
-        after["plan"]["confirmed"] = json!(true);
-        after["plan"]["plans"] = json!([{"symbol":"sample"}]);
+        let stamp = now().with_hour(15).unwrap().with_minute(12).unwrap();
+        fs::write("fins.toml", include_str!("../fins.example.toml")).unwrap();
+        let c = config().unwrap();
+        process_snapshot(&c, demo(&c, stamp), stamp).unwrap();
+        let mut after = desk::payload().unwrap();
+        after["goal"] = json!(c.goal);
+        after["due"] = json!((stamp + Duration::minutes(5)).timestamp_millis());
         let local = toml::from_str::<Settings>(include_str!("../agents.example.toml")).unwrap();
-        dispatch(&local, &after, &display).unwrap();
+        dispatch_at(&local, &after, &display, &|| true, stamp).unwrap();
         let mission = history.borrow().last().unwrap()["chief"].clone();
         assert_eq!(
             history.borrow().last().unwrap()["items"][7]["status"],
             "待人工批准"
         );
-        let path = format!("state/{}-decision", clean(&mission["id"]));
-        save(&path, "reject").unwrap();
-        dispatch(&local, &after, &display).unwrap();
+        let id = clean(&mission["id"]);
+        let path = format!("state/{id}-decision");
+        assert!(chief::decide(&mission, &id, "approve", stamp + Duration::minutes(5)).is_err());
+        let edited =
+            include_str!("../fins.example.toml").replace("min_gain = 0.5", "min_gain = 0.6");
+        fs::write("fins.toml", &edited).unwrap();
+        assert!(chief::decide(&mission, &id, "approve", stamp).is_err());
+        assert!(!std::path::Path::new(&path).exists());
+        fs::write("fins.toml", include_str!("../fins.example.toml")).unwrap();
+        chief::decide(&mission, &id, "reject", stamp).unwrap();
+        assert!(chief::decide(&mission, &id, "approve", stamp).is_err());
+        dispatch_at(&local, &after, &display, &|| true, stamp).unwrap();
         assert_eq!(
             history.borrow().last().unwrap()["items"][7]["status"],
             "人工驳回"
         );
+        // Even with identical candidates, a new threshold needs a new decision.
+        fs::write("fins.toml", &edited).unwrap();
+        let changed = config().unwrap();
+        process_snapshot(&changed, demo(&changed, stamp), stamp).unwrap();
+        let mut updated = desk::payload().unwrap();
+        updated["goal"] = json!(changed.goal);
+        updated["due"] = after["due"].clone();
+        dispatch_at(&local, &updated, &display, &|| true, stamp).unwrap();
+        let next = history.borrow().last().unwrap().clone();
+        assert_eq!(next["chief"]["plans"], mission["plans"]);
+        assert_ne!(next["chief"]["id"], mission["id"]);
+        assert_eq!(next["chief"]["reset"], "自选或筛选阈值已变化");
+        assert_eq!(next["items"][7]["status"], "待人工批准");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "reject");
+        updated["plan"]["rules"] = V::Null;
+        dispatch_at(&local, &updated, &display, &|| true, stamp).unwrap();
+        let invalid = history.borrow().last().unwrap().clone();
+        assert_eq!(invalid["chief"]["approval"], false);
+        assert_eq!(invalid["items"][7]["status"], "待核验证据");
+        assert_eq!(invalid["items"][8]["status"], "待核验证据");
         // Invalidate after the first worker starts. Keep its bill, never its recommendation.
         s.max_parallel = 1;
         s.daily_cost_units = None;

@@ -1,4 +1,7 @@
 use super::*;
+mod approval;
+#[cfg(test)]
+pub(crate) use approval::decide;
 use std::io::BufRead;
 pub fn validation(c: &Config) -> V {
     let Some(v) = fs::read_to_string("state/validation.json")
@@ -14,7 +17,7 @@ pub fn validation(c: &Config) -> V {
     {
         return V::Null;
     }
-    json!({"matched":v["holdout"]["matched"],"excess":v["holdout"]["excess_pct"],"asof":v["holdout"]["last"],"fee":v["fee_bps"],"slip":v["slippage_bps"]})
+    json!({"experiment":v["experiment"],"method":v["method"],"matched":v["holdout"]["matched"],"excess":v["holdout"]["excess_pct"],"asof":v["holdout"]["last"],"fee":v["fee_bps"],"slip":v["slippage_bps"]})
 }
 fn prior() -> Result<V> {
     for i in 1..=30 {
@@ -119,9 +122,9 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
     let id = format!("{day}-{}", t.timestamp_millis());
     json!({"event":event,"id":id,"priority":priority,"roles":roles,"counter":counter,"goal":d["goal"],"at":d["captured"],"previous":previous,"context":context,"validation":v,"plans":p["plans"],"quotes":d["quotes"]["timestamp"],"breadth":d["breadth"]["timestamp"],"approval":candidate&&!expired})
 }
-pub fn record(d: &V) -> Result<V> {
-    let t = now();
+pub fn record(d: &V, routes: &V, t: Time) -> Result<V> {
     let mut event = plan(d, t, &prior()?);
+    approval::bind(&mut event, d, routes, t);
     event["due_review"] =
         followup::due(t).unwrap_or_else(|_| json!({"phase":"跟踪证据不完整","outcomes":[]}));
 
@@ -132,22 +135,34 @@ pub fn record(d: &V) -> Result<V> {
             .last()
     {
         let old: V = serde_json::from_str(&line?)?;
-        if old["event"] == event["event"]
-            && old["plans"] == event["plans"]
-            && old["counter"] == event["counter"]
-            && old["goal"] == event["goal"]
-        {
-            event["id"] = old["id"].clone();
-        } else {
+        let id = old["id"]
+            .as_str()
+            .filter(|id| approval::valid_id(id, t))
+            .ok_or("历史研究事件编号无效")?;
+        if let Some(reason) = approval::change(&old, &event) {
+            if old["approval"] == true {
+                event["reset"] = json!(reason);
+            }
+            let previous_ms: i64 = id[9..].parse()?;
+            if t.timestamp_millis() <= previous_ms {
+                event["id"] = json!(format!("{}-{}", date(t), previous_ms + 1));
+            }
             append(&path, &event)?
+        } else {
+            event["id"] = old["id"].clone();
+            event["reset"] = old["reset"].clone();
         }
     } else {
         append(&path, &event)?
     }
-    event["decision"] = fs::read_to_string(format!("state/{}-decision", clean(&event["id"])))
-        .ok()
-        .map(V::String)
-        .unwrap_or_default();
+    if event["approval"] == true {
+        match fs::read_to_string(format!("state/{}-decision", clean(&event["id"]))) {
+            Ok(s) if matches!(s.as_str(), "approve" | "reject") => event["decision"] = json!(s),
+            Ok(_) => event["blocked"] = json!("研究决定无法识别，需人工核查"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
     save("state/chief.json", &event.to_string())?;
     Ok(event)
 }
@@ -171,19 +186,7 @@ pub fn cli() -> Result<()> {
     let [id, choice] = args.as_slice() else {
         return Err("chief 事件ID approve|reject".into());
     };
-    if v["approval"] != true
-        || v["id"] != *id
-        || !id.starts_with(&date(now()))
-        || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-        || !matches!(choice.as_str(), "approve" | "reject")
-    {
-        return Err("仅可确认今日当前候选研究事件".into());
-    }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(format!("state/{id}-decision"))?;
-    f.write_all(choice.as_bytes())?;
+    approval::decide(&v, id, choice, now())?;
     println!("已记录研究决定，下次采集生效，不涉及交易");
     Ok(())
 }

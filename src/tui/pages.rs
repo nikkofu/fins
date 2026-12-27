@@ -1,4 +1,58 @@
 use super::*;
+fn approval_lines(chief: &V) -> Vec<String> {
+    let mut lines = Vec::new();
+    let scope = &chief["scope"];
+    if let Some(reset) = chief["reset"].as_str() {
+        lines.push(format!("原审批不沿用 · {reset}"));
+    }
+    if let Some(reason) = chief["blocked"].as_str() {
+        lines.push(reason.to_owned());
+    }
+    if chief["approval"] != true {
+        return lines;
+    }
+    if scope["schema"] != 1 {
+        lines.push("旧服务缺少审批依据，仅供查看".into());
+        return lines;
+    }
+    let state = if stamp(&chief["due"]).is_none_or(|at| now() >= at) || scope["day"] != date(now())
+    {
+        "证据已过期"
+    } else {
+        match chief["decision"].as_str() {
+            Some("approve") => "已批准研究",
+            Some("reject") => "已驳回",
+            _ => "待人工确认",
+        }
+    };
+    let rules = &scope["rules"];
+    lines.push(format!(
+        "研究审批 {state}   {} → {}   本轮有效至 {}",
+        val(&scope["day"]),
+        val(&scope["next"]),
+        when(&chief["due"])
+    ));
+    lines.push(format!("事件 {}   仅可在 CLI 确认", val(&chief["id"])));
+    lines.push(format!(
+        "自选 {} 只   涨幅 {}% 至 {}%   上涨比例下限 {:.1}%   日内位置下限 {:.1}%",
+        rows(&rules["symbols"]).len(),
+        val(&rules["min_gain"]),
+        val(&rules["max_gain"]),
+        rules["min_breadth"].as_f64().unwrap_or_default() * 100.,
+        rules["min_position"].as_f64().unwrap_or_default() * 100.
+    ));
+    if let Some(id) = scope["validation"]["experiment"].as_str() {
+        lines.push(format!(
+            "留出实验 {id}   费用 {} bp   滑点 {} bp",
+            val(&scope["validation"]["fee"]),
+            val(&scope["validation"]["slip"])
+        ));
+    } else {
+        lines.push("无匹配的留出实验编号".into());
+    }
+    lines
+}
+
 impl App {
     pub(super) fn page(&self, w: usize, selected: usize) -> Page {
         let mut p = Page::default();
@@ -274,6 +328,7 @@ impl App {
                                 val(&chief["id"])
                             ));
                             p.detail.push(format!("反证  {}", val(&chief["counter"])));
+                            p.detail.extend(approval_lines(chief));
                             if !chief["previous"].is_null() {
                                 p.detail.push(format!(
                                     "历史 {}  {}",
@@ -515,13 +570,7 @@ impl App {
                 if let Some(counter) = a["chief"]["counter"].as_str() {
                     p.detail.push(counter.to_owned());
                 }
-                if a["chief"]["approval"] == true {
-                    p.detail.push(format!(
-                        "事件 {}   研究决定 {} · 仅可在 CLI 确认",
-                        val(&a["chief"]["id"]),
-                        a["chief"]["decision"].as_str().unwrap_or("待确认")
-                    ));
-                }
+                p.detail.extend(approval_lines(&a["chief"]));
                 p.detail.push(format!(
                     "历史信号 {}   仅突破 {}   仅失效 {}   双触及 {}   未触及 {}",
                     val(&st["signals"]),
@@ -561,4 +610,19 @@ impl App {
         }
         p
     }
+}
+
+#[test]
+fn approval_scope_and_expiry_are_visible() {
+    let mut chief = json!({"approval":true,"id":"case","reset":"自选已变化","decision":"reject"});
+    assert!(approval_lines(&chief).join(" ").contains("旧服务"));
+    chief["scope"] = json!({"schema":1,"day":date(now()),"next":"20261228","validation":{"experiment":"study-1"},
+       "rules":{"min_breadth":0.4,"min_position":0.75,"symbols":["X"]}});
+    chief["due"] = json!((now() + Duration::minutes(10)).timestamp_millis());
+    let lines = approval_lines(&chief).join(" ");
+    for label in ["已驳回", "自选已变化", "study-1", "40.0%", "20261228"] {
+        assert!(lines.contains(label));
+    }
+    chief["due"] = json!(now().timestamp_millis());
+    assert!(approval_lines(&chief).join(" ").contains("已过期"));
 }
