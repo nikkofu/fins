@@ -25,6 +25,7 @@ cargo build --release --locked
 
 |想做什么|命令|
 |---|---|
+|快速确认后台进度、下一轮与剩余时间| `./start.sh status`，显示后退出 |
 |浏览合成样本，不接触本机数据| `./start.sh tui --demo` |
 |浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K，按 i 核验来源 |
 |按角色核对调用、预留和 Token| `./start.sh usage`，按 Enter 展开 |

@@ -15,6 +15,7 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod chart;
 mod history;
+pub(crate) use history::active_window;
 mod layout;
 mod pages;
 mod showcase;

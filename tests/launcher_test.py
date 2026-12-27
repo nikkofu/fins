@@ -35,7 +35,7 @@ if [[ $1 == attach ]];then exit "$SIMULATED_STATUS";fi
                 self.assertEqual(launch(1,script=script),(1,["attach none"]))
             for mode in ("live","history","once","run","breadth"):
                 self.assertEqual(launch(0,mode),(0,[mode+" synthetic-only"]))
-            for mode in ("tui","usage","review","doctor","version","validate","paper","demo","flows"):
+            for mode in ("tui","usage","review","status","doctor","version","validate","paper","demo","flows"):
                 self.assertEqual(launch(0,mode),(0,[mode+" none"]))
             self.assertEqual(launch(0,"validate","--refresh"),(0,["validate synthetic-only"]))
 

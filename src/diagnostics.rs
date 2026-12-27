@@ -130,3 +130,124 @@ fn valid_shape() {
     f["build"] = json!("\x1b[31m");
     assert!(!recognized(&f));
 }
+
+fn service_status(feed: &V, t: Time) -> Vec<String> {
+    let Some(due) = stamp(&feed["due"]) else {
+        return vec!["服务未提供下一轮时间，请运行 ./start.sh doctor".into()];
+    };
+    let captured = feed["captured"]
+        .as_str()
+        .and_then(|s| s.parse::<Time>().ok())
+        .map(|v| v.with_timezone(t.offset()));
+    let healthy = feed["status"] == "已同步";
+    let overdue = due + Duration::minutes(2) < t;
+    let phase = feed["plan"]["phase"]
+        .as_str()
+        .filter(|p| {
+            [
+                "上午盘",
+                "下午盘",
+                "盘前",
+                "收盘核验",
+                "盘后",
+                "休市",
+                "夜间",
+                "午休",
+            ]
+            .contains(p)
+        })
+        .unwrap_or("时段未知");
+    let mode = if overdue {
+        "采集超期，请检查服务"
+    } else if !healthy {
+        "数据降级或启动中"
+    } else if t >= due {
+        "已到采集时间，等待本轮结果"
+    } else {
+        "已同步"
+    };
+    let mut lines = vec![
+        format!("服务   {mode} · {phase}"),
+        format!(
+            "行情   最近采集 {}    下轮预计 {}",
+            captured
+                .map(|at| at.format("%m-%d %H:%M:%S").to_string())
+                .unwrap_or("未知".into()),
+            due.format("%m-%d %H:%M:%S")
+        ),
+    ];
+    let a = &feed["agents"];
+    if !overdue
+        && t < due
+        && !a["error"].is_string()
+        && a["captured"] == feed["captured"]
+        && captured.is_some()
+        && let Some(running) = a["running"].as_u64()
+        && let Some(items) = a["items"].as_array()
+    {
+        let queued = items.iter().filter(|row| row["status"] == "排队").count();
+        lines.push(format!(
+            "研究   {} 个角色   模型运行 {running}   排队 {queued}",
+            items.len()
+        ));
+    } else {
+        lines.push("研究   暂无可核对的本轮模型状态".into());
+    }
+    lines
+}
+
+/// A single noninteractive read. Never start or stop services from this path.
+pub fn status() -> Result<()> {
+    if env::args().len() != 2 {
+        return Err("用法：./start.sh status".into());
+    }
+    let t = now();
+    let writer = busy("state/writer.lock")?;
+    let sampler = busy("state/soak.lock")?;
+    println!(
+        "FINS  /  后台状态   上海时间 {}",
+        t.format("%m-%d %H:%M:%S")
+    );
+    let mut build = None;
+    if !writer {
+        println!("服务   本目录未检测到采集进程");
+    } else if let Ok(view) = fetch() {
+        if view["captured"].is_string()
+            && desk::payload().is_ok_and(|d| d["captured"] == view["captured"])
+        {
+            for line in service_status(&view, t) {
+                println!("{line}");
+            }
+            build = Some(clean(&view["build"]));
+        } else {
+            println!("服务   正在启动或本机快照不匹配，请运行 ./start.sh doctor");
+        }
+    } else {
+        println!("服务   采集锁已占用，研究台未响应，请运行 ./start.sh doctor");
+    }
+    let state = if sampler { "运行中" } else { "未运行" };
+    println!("采样   {state}");
+    let details = tui::active_window(build.as_deref());
+    for line in details.iter().take(5) {
+        println!("       {line}");
+    }
+    if !details.is_empty() {
+        println!("详情   ./start.sh tui health    最终结论以整窗报告为准");
+    }
+    Ok(())
+}
+
+#[test]
+fn status_separates_idle_closed_and_stale() {
+    let t = now();
+    let mut v = json!({"due":(t+Duration::minutes(20)).timestamp_millis(),
+        "captured":t.to_rfc3339(),"status":"已同步","plan":{"phase":"休市"},
+        "agents":{"captured":t.to_rfc3339(),"items":[{"status":"排队","note":"PRIVATE"}],"running":0}});
+    let result = service_status(&v, t).join(" ");
+    assert!(result.contains("休市") && result.contains("模型运行 0") && result.contains("排队 1"));
+    assert!(!result.contains("PRIVATE"));
+    let expired = service_status(&v, t + Duration::minutes(23)).join(" ");
+    assert!(expired.contains("采集超期") && !expired.contains("模型运行"));
+    v["agents"]["captured"] = json!("previous");
+    assert!(service_status(&v, t).join(" ").contains("暂无可核对"));
+}

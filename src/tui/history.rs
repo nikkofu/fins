@@ -56,6 +56,9 @@ fn read_history(day: &str) -> Result<Vec<V>> {
     Ok(events)
 }
 fn describe_window(name: &str, file: &str) -> Vec<String> {
+    if !fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.len() <= 32 * 1024 * 1024) {
+        return vec![];
+    }
     let Ok(src) = fs::File::open(file) else {
         return vec![];
     };
@@ -152,9 +155,12 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
     let elapsed = ((last - first) / 60.).floor().clamp(0., 1440.) as u64;
     let expected = (elapsed + 1).min(1440);
     let missing = expected.saturating_sub(available.len() as u64);
-    let state = if elapsed == 1440 {
+    let clock = now().timestamp_millis() as f64 / 1000.;
+    let state = if last > clock + 10. || reversals > 0 {
+        "样本时间异常"
+    } else if elapsed == 1440 {
         "窗口结束，需复核"
-    } else if now().timestamp() as f64 - last > 120. {
+    } else if clock - last > 120. {
         "采样超期"
     } else {
         "采样中"
@@ -180,6 +186,18 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
                 .map(|x| format!("{:.1} MiB", x as f64 / 1024.))
                 .unwrap_or("未测".into())
         };
+        let minutes = ((first + 86400. - clock) / 60.).ceil().clamp(0., 1440.) as u64;
+        let eta = if elapsed == 1440 {
+            "已到窗口结束点".to_owned()
+        } else if minutes == 0 {
+            "已到预计终点，缺少结束样本".to_owned()
+        } else {
+            format!("距窗口结束约 {} 小时 {} 分", minutes / 60, minutes % 60)
+        };
+        lines.insert(
+            1,
+            format!("实测覆盖 {:.1}%   {eta}", available.len() as f64 / 14.4),
+        );
         lines.extend([
             format!(
                 "起点 {}   预计结束 {}   未同步 {not_ready}   回拨 {reversals}",
@@ -203,28 +221,44 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
     lines
 }
 
+pub(crate) fn active_window(service: Option<&str>) -> Vec<String> {
+    let Some(info) = provider::read_limited(std::path::Path::new("state/session-info.json"), 65536)
+        .ok()
+        .and_then(|s| serde_json::from_str::<V>(&s).ok())
+    else {
+        return vec![];
+    };
+    let Some(id) = info["window"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    else {
+        return vec![];
+    };
+    let pin = info["pin"]
+        .as_str()
+        .filter(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or("未知");
+    let status = match service {
+        Some(b) if b == pin => "与服务一致",
+        Some(_) => "与服务不同",
+        None => "服务版本未知",
+    };
+    let mut lines = vec![format!("记录的固定版本 {pin}  {status}")];
+    let records = describe_window(id, &format!("state/window-{id}.jsonl"));
+    if records.is_empty() {
+        lines.push(format!("{id}  暂无可读样本"));
+    } else {
+        lines.extend(records);
+    }
+    lines
+}
+
 impl App {
     pub(super) fn reload_windows(&mut self) {
         self.health = records::health().unwrap_or_default();
         self.coverage.clear();
-        if let Some(info) = fs::read_to_string("state/session-info.json")
-            .ok()
-            .and_then(|s| serde_json::from_str::<V>(&s).ok())
-            && let Some(id) = info["window"].as_str().filter(|s| {
-                !s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_alphanumeric())
-            })
-        {
-            let pin = clean(&info["pin"]);
-            let status = match self.data["build"].as_str() {
-                Some(b) if b == pin => "与服务一致",
-                Some(_) => "与服务不同",
-                None => "服务版本未知",
-            };
-            self.coverage
-                .push(format!("记录的固定版本 {pin}  {status}"));
-            self.coverage
-                .extend(describe_window(id, &format!("state/window-{id}.jsonl")));
-        }
+        self.coverage
+            .extend(active_window(self.data["build"].as_str()));
         for (name, path) in [
             ("连续性", "state/soak.jsonl"),
             ("版本", "state/release-soak.jsonl"),

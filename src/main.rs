@@ -376,6 +376,9 @@ fn main() -> Result<()> {
     if mode == "attach" {
         return diagnostics::attach();
     }
+    if mode == "status" {
+        return diagnostics::status();
+    }
     if mode == "doctor" {
         return diagnostics::doctor();
     }
@@ -525,7 +528,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | followup | validate | flows | usage | tui | doctor"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | followup | validate | flows | usage | tui | status | doctor"
                     .into(),
             );
         }
