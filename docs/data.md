@@ -1,0 +1,78 @@
+# 行情、资金与本地授权文件
+
+[返回首页](../README.md) · [项目进度](https://github.com/nikkofu/fins/issues/7)
+
+## 真实数据
+
+在项目根目录编辑 `.env`，填入一行 `FUYAO_API_KEY=你的实际密钥`，不加引号、空格或 export。新克隆项目可执行 `(umask 077; cp -n .env.example .env)`。修改后重启。只有 start.sh 读取此文件，优先级为环境变量 > .env > macOS 钥匙串。只提交空白模板 .env.example。
+
+如需使用钥匙串，可用 macOS 钥匙串访问创建通用密码，名称 fins-fuyao，账户填终端 whoami 的结果，密码填扶摇 Key。也可直接提供环境变量 FUYAO_API_KEY。不要把密钥放进代码或提交到 Git。
+
+## 数据权限与用量边界
+
+[扶摇主力资金文档](https://fuyao.aicubes.cn/docs/api-reference/capital-flow/) 将股票资金快照、历史与分钟序列限定为同花顺 AI 客户端内使用。Fins 未调用相关接口。文档描述的 timestamp 为毫秒级就绪时间，超大、大、中、小四档均包含流入、流出、净额，单位为元。外部延迟、有效覆盖与账户可用性均未实测。当前 Capital 角色仅报告自选成交额及有效覆盖，缺少字段时不会当成 0，不能据此推断净流入。仅在供应商明确开放并具备授权后再做真实抽样。
+
+## 可选补充数据源
+
+参考 [daily_stock_analysis](https://github.com/ZhuLinsen/daily_stock_analysis) 的按能力选择来源方式。主服务仍使用扶摇。只在需要时启动独立 Python 进程，退出后不驻留。安装需要 uv，与主服务分开。
+
+```bash
+uv venv --python 3.12 state/providers
+uv pip install --python state/providers/bin/python -r scripts/providers.txt
+./start.sh supplement daily
+./start.sh supplement flow
+./start.sh flows
+```
+
+- daily 逐只请求 AkShare 腾讯不复权日线，失败、超过 10 个自然日未更新或与现有扶摇重叠收盘价差超过 0.01 元时，尝试 BaoStock 不复权日线。默认只接受昨日及更早的数据。主源按上海时间确认当日交易日、收盘、逐股就绪时间、成交与自选集合后，才接纳当日的日线与历史资金记录。页面仅在主日线缺失或落后时整组展示可用备用序列。覆盖数为拉取时重叠的收盘价样本，无重叠时未获交叉验证。备用数据不改写主源、信号和样本外验证。主源完全中断后仍需有成功的历史快照供页面读取。
+- flow 使用 AkShare 的东方财富个股历史资金流主力净额字段，单位元。按最新有效历史日期对齐，迟到标的显示缺失。同日覆盖下降或日期倒退时保留较好缓存。服务器限流时停止同源任务，等待一小时再手动重试。该历史统计没有分钟级时效保证，不等同于扶摇客户端资金口径。
+- all 按顺序执行以上两项。查询需要将自选代码发送给对应数据源。只在手动执行时请求，遵守数据服务许可。不会传入扶摇密钥。日线、资金流和最近任务诊断保存到 state/supplement-daily.json、state/supplement-flows.csv 和 state/supplement-status.json。退出码 2 表示存在失败或降级，请检查各来源记录。下次 live 发布后页面会显示来源和日期。
+- 本地导入和在线补充并列显示，不混合求和。在线补充文件和个人授权文件均不提交 GitHub。离线模拟测试运行 `python3 tests/supplement_test.py`。
+
+若已有授权的来源文件，运行 `python3 tests/flow_import.py 文件路径` 可在隔离临时目录通过实际 Release CLI 验证金额、覆盖、拒绝重复及导入失败回滚。默认读取 state/supplement-flows.csv，仅作为日级格式兼容性测试。脚本不访问网络，不改写当前账本或资金缓存，不证明其他来源已获授权。
+
+## 同日补齐资金流
+
+`./start.sh supplement fill` 只为当前已缓存的观察日补取缺失的自选与档位。初次取数仍用 `./start.sh supplement flow`。fill 优先缺少主力净额的代码，再检查分档不全的代码。冷却、没有目标日期或数据已完整时不访问来源。普通刷新也先查缺失项，避免重复消耗有限的请求次数。若不同批次日期不同，不将其合并。遇到同日主力金额修订且新记录缺少原有档位时，保留原记录。金额 0 是有效数值。
+
+新版先以单次替换更新 state/supplement-flow-pair.json 内的成对数据，再导出旧版本兼容 CSV。观察日更新后，旧数据另存入 state/flow-archive。补充来源与本地授权文件保持完全分离，不用于价格推理。
+
+补充资金流的最近刷新结果独立保存在 state/supplement-flow-status.json。触发限流后进入一小时冷却。冷却期间不调用该来源，原数据与原日期保持不变。刷新尝试时间不能代替数据就绪时间。
+
+## 本地授权资金流文件
+
+复制 examples/flows.csv 到 state 目录，再填写已有授权的数据。文件使用 UTF-8、逗号分隔、金额单位元。首列是来源名称，第二列为自选的完整代码，第三列为 YYYY-MM-DD 或带时区的 RFC3339 时间，末列为带正负号的主力净额。空白表示缺失，0 表示明确的零值。每份文件只允许同来源、同一时点，每个标的最多一行。单文件最大 64 KiB。
+
+用 `./start.sh flows import state/input.csv` 校验和导入，用 `./start.sh flows` 查询。无效文件不会覆盖上一版。看板下一轮读取；日期级数据不估算分钟延迟。仅显示在本机，不进入自动模型任务和交易逻辑。原始文件请保存在被 Git 忽略的 state 目录。
+
+## 分档资金证据
+
+旧版主力净额 CSV 继续使用。新增长表模板 [examples/flow_levels.csv](../examples/flow_levels.csv)。一行对应一个证券和一个档位，tier 可为 super_large、large、medium、small。inflow_yuan 和 outflow_yuan 填非负绝对金额，net_yuan 可为负。三者同时提供时，流入减流出必须与净额在一分钱内相符。没有的字段留空，真实零填 0。不要根据主力净额猜测其他字段。与原模板一样，每份文件同来源、同时点、仅含当前自选。
+
+```bash
+# 只检查完整性和覆盖统计，不覆盖已有文件
+./start.sh flows verify state/input.csv
+./start.sh flows verify-levels state/levels.csv
+# 仅在确认有权使用后导入
+./start.sh flows import-levels state/levels.csv
+# 隔离复核原始数据往返与失败回滚
+python3 tests/levels_import.py state/levels.csv
+```
+
+同一类别、来源与时点的主力净额和分档记录并列显示。来源不一致或时点不一致时分组呈现。覆盖率以自选数量乘四为分母，流入、流出、净额分别统计。金额不跨来源汇总。verify 只输出时点与覆盖数，不能证明数据使用许可。带时区的时间可计算采集时差，日级日期只表示观察日，无法确定实际到达延迟。不要将私人原始输入提交到仓库。
+
+`./start.sh supplement flow` 按可用字段增加独立的分档历史净额文件。补充数据不含分档流入与流出，不代表供应商端内实时数据。进入终端资金页或按 r 可重读本地文件。浏览器随新版采集服务更新。不会作为模型提示词或模拟交易输入。
+
+## 已授权的 Tushare moneyflow 导出
+
+仅处理自己获准在本机使用的导出文件。请把文件放在忽略目录 state 下。此功能不需要 Tushare 令牌，不访问网络。先用只读命令核对日期与字段覆盖，再决定是否导入。
+
+```bash
+./start.sh flows verify-moneyflow state/moneyflow.csv 20261225
+./start.sh flows import-moneyflow state/moneyflow.csv 20261225
+./start.sh tui flows --offline
+```
+
+原始文件是 UTF-8 CSV，最大 32 MiB。所需列见 [模板](../examples/moneyflow.csv)。额外列忽略，按当前自选过滤。若自选命中多日，必须显式指定其中一日。重复代码、同日重复行、异常金额、未来日期或缺少金额列会拒绝写入。导入只替换 state/local-moneyflow.csv，独立于通用授权模板和补充来源。
+
+金额按 [Tushare 官方字段定义](https://tushare.pro/document/2?doc_id=170) 从万元换算为元，支持到人民币分。此处使用四档主动买入和卖出金额，不采用成交手数字段。净额另有口径，未由分档数字推导，不把 net_mf_amount 当作主力净流入。日级数据不含就绪时间。verify-moneyflow 不写入资金记录，也不能证明文件来源授权。运行 `python3 tests/moneyflow.py` 可对合成文件做隔离转换、回滚与终端验证。

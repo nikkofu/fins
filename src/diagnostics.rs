@@ -45,7 +45,9 @@ pub fn attach() -> Result<()> {
     if let Some(capture) = view["captured"].as_str() {
         let snapshot = desk::payload()?;
         if snapshot["captured"] != capture {
-            return Err("本机服务与当前目录的快照时间不同，请检查是否在更新或打开了其他项目".into());
+            return Err(
+                "本机服务与当前目录的快照时间不同，请检查是否在更新或打开了其他项目".into(),
+            );
         }
     }
     println!("复用已有 Fins 服务  http://{}/", live::HOST);

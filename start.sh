@@ -3,6 +3,10 @@ set -eu
 export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 umask 077
 cd "$(dirname "$0")"
+if [[ ${1:-} == verify ]]; then
+  unset FUYAO_API_KEY
+  exec python3 scripts/verify.py
+fi
 if [[ $# -eq 0 || ${1:-} == open ]]; then
   code=0
   (unset FUYAO_API_KEY; exec ./target/release/fins attach) || code=$?
