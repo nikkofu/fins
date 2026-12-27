@@ -166,6 +166,9 @@ impl App {
         }
     }
     pub(super) fn reload_local(&mut self) {
+        if self.demo_time.is_some() {
+            return;
+        }
         match self.tab {
             4 => self.reload_flows(),
             5 if self.expanded => {
@@ -377,7 +380,7 @@ impl App {
                 if qty == 0 {
                     continue;
                 }
-                let locked = if position["day"] == date(now()) {
+                let locked = if position["day"] == date(self.reference_time()) {
                     position["locked"].as_i64().unwrap_or(qty)
                 } else {
                     0

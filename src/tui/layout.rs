@@ -20,7 +20,13 @@ impl App {
             });
         let detail_width = split.map_or(w, |n| w - n - 3);
         let mut page = self.page(detail_width, self.index);
-        let connection = if self.paused {
+        let connection = if self.demo_time.is_some() {
+            if self.paused {
+                "演示 · 已暂停"
+            } else {
+                "演示 · 合成数据"
+            }
+        } else if self.paused {
             "已暂停"
         } else if !self.connected {
             "离线缓存"
@@ -38,17 +44,21 @@ impl App {
             } else {
                 GOLD
             },
-            format!(
-                " F I N S   /   {}    {}   {}   上海时间{}",
-                TABS[self.tab],
-                connection,
-                self.checked,
-                if self.connected && w >= 80 && !self.paused {
-                    format!("    下次采集 {}", when(&self.data["due"]))
-                } else {
-                    String::new()
-                }
-            ),
+            if compact {
+                format!(" FINS / {}  {}", TABS[self.tab], connection)
+            } else {
+                format!(
+                    " F I N S   /   {}    {}   {}   上海时间{}",
+                    TABS[self.tab],
+                    connection,
+                    self.checked,
+                    if self.connected && w >= 80 && !self.paused {
+                        format!("    下次采集 {}", when(&self.data["due"]))
+                    } else {
+                        String::new()
+                    }
+                )
+            },
         ));
         let tabs = TABS
             .iter()
@@ -256,7 +266,15 @@ impl App {
         ));
         if w < 34 || h < 11 {
             frame.clear();
-            frame.push((GOLD, "窗口过小".into()));
+            frame.push((
+                GOLD,
+                if self.demo_time.is_some() {
+                    "演示 · 窗口过小"
+                } else {
+                    "窗口过小"
+                }
+                .into(),
+            ));
             frame.push((BASE, "至少 36 × 11".into()));
             frame.push((TEAL, "q 退出".into()));
             frame.truncate(h)

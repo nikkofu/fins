@@ -292,6 +292,14 @@ fn invoke(role: &str, r: &Route, evidence: &str) -> Result<provider::Reply> {
     result
 }
 fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
+    let tracking = fs::read_to_string(format!("state/{}-tracking.json", date(now())))
+        .ok()
+        .and_then(|s| serde_json::from_str::<V>(&s).ok())
+        .unwrap_or_default();
+    evidence_for(d, rows(&tracking["plans"]), now())
+}
+
+pub(crate) fn evidence_for(d: &V, tracked: &[V], t: Time) -> Vec<(&'static str, String, bool)> {
     let plan = &d["plan"];
     let q = rows(&d["quotes"]["item"]);
     let gains: Vec<_> = q
@@ -306,11 +314,6 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
     let turnover: f64 = amounts.iter().sum();
     let n = rows(&plan["plans"]).len();
     let close = plan["confirmed"] == true;
-    let tracking = fs::read_to_string(format!("state/{}-tracking.json", date(now())))
-        .ok()
-        .and_then(|s| serde_json::from_str::<V>(&s).ok())
-        .unwrap_or_default();
-    let tracked = rows(&tracking["plans"]);
     let triggered = tracked.iter().filter(|p| p["status"] == "突破").count();
     let cancelled = tracked.iter().filter(|p| p["status"] == "取消").count();
     let missed = tracked
@@ -348,7 +351,7 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
                 .iter()
                 .filter(|x| {
                     stamp(&x[0]).is_some_and(|at| {
-                        at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
+                        at <= t + Duration::seconds(10) && t - at < Duration::hours(24)
                     })
                 })
                 .take(3)

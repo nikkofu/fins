@@ -155,8 +155,10 @@ pub fn read(day: &str) -> Result<V> {
 }
 // Keep prompts and output out of both display records and the JSON interface.
 pub fn terminal(day: &str) -> Result<V> {
-    let state = ledger(day)?;
-    let mut report = summarize(day, &state)?;
+    terminal_snapshot(day, &ledger(day)?)
+}
+pub(crate) fn terminal_snapshot(day: &str, state: &V) -> Result<V> {
+    let mut report = summarize(day, state)?;
     let mut events = vec![];
     let mut add = |role: &str, r: &V, pending: bool| {
         events.push(

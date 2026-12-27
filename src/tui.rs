@@ -16,6 +16,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod history;
 mod layout;
 mod pages;
+mod showcase;
 mod validation;
 const TABS: [&str; 9] = [
     "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
@@ -182,6 +183,7 @@ struct App {
     window: usize,
     paused: bool,
     offline: bool,
+    demo_time: Option<Time>,
     expanded: bool,
     query: String,
     editing: bool,
@@ -209,7 +211,14 @@ struct Page {
     detail: Vec<String>,
 }
 impl App {
+    fn reference_time(&self) -> Time {
+        self.demo_time.unwrap_or_else(now)
+    }
     fn refresh(&mut self, tag: &mut String) {
+        if self.demo_time.is_some() {
+            self.reload_day();
+            return;
+        }
         let live = if self.offline {
             Err("离线".into())
         } else {
@@ -267,10 +276,14 @@ impl App {
     fn reload_day(&mut self) {
         self.day = self
             .selected_day
-            .unwrap_or_else(|| now().date_naive())
+            .unwrap_or_else(|| self.reference_time().date_naive())
             .format("%Y%m%d")
             .to_string();
         self.err.clear();
+        if let Some(t) = self.demo_time {
+            self.demo_records(t);
+            return;
+        }
         self.usage = audit::terminal(&self.day).unwrap_or_else(|e| {
             self.err = e.to_string();
             V::Null
@@ -291,12 +304,15 @@ impl App {
     }
 }
 pub fn launch(mode: &str) -> Result<()> {
-    let mut day = date(now());
+    let mut day = None;
+    let mut demo_time = None;
     let mut json_mode = false;
     let mut offline = false;
     let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
-        if opt == "--offline" {
+        if opt == "--demo" && mode == "tui" {
+            demo_time = Some(showcase::time());
+        } else if opt == "--offline" {
             offline = true
         } else if opt == "--json" && mode == "usage" {
             json_mode = true
@@ -318,11 +334,13 @@ pub fn launch(mode: &str) -> Result<()> {
             && opt.len() == 8
             && opt.bytes().all(|b| b.is_ascii_digit())
         {
-            day = opt
+            day = Some(opt)
         } else {
-            return Err("用法：usage [YYYYMMDD] [--json] 或 tui".into());
+            return Err("用法：usage [YYYYMMDD] [--json] 或 tui [页面] [--offline|--demo]".into());
         }
     }
+    let reference = demo_time.unwrap_or_else(now);
+    let day = day.unwrap_or_else(|| date(reference));
     let tty = stdout().is_terminal() && std::io::stdin().is_terminal();
     if mode == "usage" && (json_mode || !tty) {
         return audit::run(&day);
@@ -331,16 +349,20 @@ pub fn launch(mode: &str) -> Result<()> {
         return Err("tui 需要交互终端".into());
     }
     let parsed = chrono::NaiveDate::parse_from_str(&day, "%Y%m%d")?;
-    if parsed > now().date_naive() {
+    if parsed > reference.date_naive() {
         return Err("不能查询未来用量".into());
     }
     let mut app = App {
         tab: initial,
         offline,
-        selected_day: (parsed != now().date_naive()).then_some(parsed),
+        demo_time,
+        selected_day: (parsed != reference.date_naive()).then_some(parsed),
         window: 30,
         ..Default::default()
     };
+    if let Some(t) = app.demo_time {
+        app.install_demo(t)?;
+    }
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         drop(Terminal);
@@ -472,10 +494,11 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.scroll = 0
             }
             Key::Char(ch @ ('[' | ']' | 't')) if matches!(app.tab, 1 | 7) => {
-                let current = app.selected_day.unwrap_or_else(|| now().date_naive());
+                let today = app.reference_time().date_naive();
+                let current = app.selected_day.unwrap_or(today);
                 app.selected_day = match ch {
                     '[' => current.pred_opt(),
-                    ']' => current.succ_opt().filter(|d| *d < now().date_naive()),
+                    ']' => current.succ_opt().filter(|d| *d < today),
                     _ => None,
                 };
                 app.index = 0;

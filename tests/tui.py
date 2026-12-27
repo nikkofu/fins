@@ -93,4 +93,42 @@ with tempfile.TemporaryDirectory() as tmp:
         proc.wait()
         os.close(master)
         os.close(slave)
-print("TUI navigation, terminal restoration and JSON compatibility passed")
+# Any accidental file access in the demonstration would block on a FIFO.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    (root/"state").mkdir()
+    for key in ("fins.toml","agents.toml",".env","state/20260612-agents.json",
+                "state/20260612.jsonl","state/20260612-tracking.json","state/20260612-close.json",
+                "state/validation.json","state/session-info.json","state/paper.json","state/history.json"):
+        os.mkfifo(root/key)
+    untouched=set(root.rglob("*"))
+    master,slave=pty.openpty()
+    before=termios.tcgetattr(slave)
+    resize(138,32)
+    proc=subprocess.Popen([binary,"tui","--demo"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+    try:
+        check(None,"演示 · 合成数据")
+        check(b"/SIM.C\r","1 / 3")
+        check(b"r2","AI 用量")
+        check(b"j\r","调用超时")
+        check(b"[","演示只提供")
+        check(b"t","AI 用量")
+        for k,label in enumerate(["演示事件","演示热榜","模拟资金样本","候选 2"],3):
+            check(str(k).encode(),label)
+        check(b"\r","留出段")
+        check(b"v","训练段")
+        check(b"7","演示窗口")
+        check(b"8","合成收盘")
+        check(b"9","今日锁定 100 股")
+        check(b"\r","买入 100 股")
+        check(b"q","\x1b[?1049l")
+        assert proc.wait(timeout=3)==0
+        assert termios.tcgetattr(slave)==before
+        assert untouched==set(root.rglob("*"))
+    finally:
+        if proc.poll() is None:proc.kill()
+        proc.wait()
+        os.close(master)
+        os.close(slave)
+print("TUI navigation, demo isolation, terminal restoration and JSON compatibility passed")

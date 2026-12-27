@@ -150,11 +150,12 @@ impl App {
                 }
             }
             1 => {
-                let live = self.connected
-                    && self.day == date(now())
+                let t = self.reference_time();
+                let live = (self.connected || self.demo_time.is_some())
+                    && self.day == date(t)
                     && a["captured"]
                         .as_str()
-                        .is_some_and(|s| s.starts_with(&now().format("%Y-%m-%d").to_string()));
+                        .is_some_and(|s| s.starts_with(&t.format("%Y-%m-%d").to_string()));
                 p.head
                     .push((TEAL, format!("AI 用量   {}   [ ] 换日   t 今天", self.day)));
                 if !self.err.is_empty() {
@@ -307,7 +308,7 @@ impl App {
                         val(&a["limit"])
                     ),
                 ));
-                if !self.connected {
+                if !self.connected && self.demo_time.is_none() {
                     p.head.push((GOLD, "离线状态无法确认正在运行的任务".into()));
                 }
                 if !a["items"].is_array() && a["error"].is_null() && self.connected {
@@ -379,7 +380,12 @@ impl App {
                 p.head.push((
                     TEAL,
                     format!(
-                        "同花顺热榜 {}　{}",
+                        "{} {}　{}",
+                        if self.demo_time.is_some() {
+                            "演示热榜"
+                        } else {
+                            "同花顺热榜"
+                        },
                         when(&d["heatTime"]),
                         rows(&d["hot"])
                             .iter()

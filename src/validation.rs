@@ -75,7 +75,7 @@ fn bar(v: &V) -> Option<Bar> {
         && b.high >= b.open.max(b.close))
     .then_some(b)
 }
-fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
+pub(crate) fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
     let (mut missing, mut signals, mut rejected, mut filled, mut unresolved) = (0, 0, 0, 0, 0);
     let (mut gross, mut net, mut benchmark) = (0., 0., 0.);
     let mut log = vec![];
