@@ -33,6 +33,52 @@ fn prior() -> Result<V> {
     }
     Ok(V::Null)
 }
+/// A provider timestamp is a readiness time, not proof that trading has begun.
+pub(crate) fn price_ready(d: &V, t: Time) -> bool {
+    let p = &d["plan"];
+    let q = &d["quotes"];
+    let items = rows(&q["item"]);
+    let symbols = rows(&p["rules"]["symbols"]);
+    let Some(next) = p["next"]
+        .as_str()
+        .and_then(|v| chrono::NaiveDate::parse_from_str(v, "%Y%m%d").ok())
+    else {
+        return false;
+    };
+    if p["day"] != date(t)
+        || p["open"] != true
+        || next <= t.date_naive()
+        || items.is_empty()
+        || symbols.len() != items.len()
+        || !symbols.iter().enumerate().all(|(i, s)| {
+            s.is_string()
+                && !symbols[..i].contains(s)
+                && items.iter().filter(|x| x["thscode"] == *s).count() == 1
+        })
+        || q["timestamp"].as_i64() != items.iter().filter_map(|row| row["asof"].as_i64()).min()
+    {
+        return false;
+    }
+    let minute = t.hour() * 100 + t.minute();
+    items.iter().all(|row| {
+        let Some(at) = stamp(&row["asof"]) else {
+            return false;
+        };
+        if screen::valid_bar(row).is_none() || date(at) != date(t) || at > t + Duration::seconds(10)
+        {
+            return false;
+        }
+        let ready_at = at.hour() * 100 + at.minute();
+        match minute {
+            930..=1130 => p["confirmed"] == false && ready_at <= 1130 && session::fresh(t, at),
+            1300..=1459 => p["confirmed"] == false && ready_at < 1500 && session::fresh(t, at),
+            1131..=1259 => p["confirmed"] == false && (1130..1300).contains(&ready_at),
+            1500.. => p["confirmed"] == true && ready_at >= 1500,
+            _ => false,
+        }
+    })
+}
+
 pub fn plan(d: &V, t: Time, previous: &V) -> V {
     let day = date(t);
     let q = rows(&d["quotes"]["item"]);
@@ -41,16 +87,7 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
         .iter()
         .filter(|x| x["price_change_ratio_pct"].as_f64().is_some_and(|v| v > 0.))
         .count();
-    let expired = n == 0
-        || d["plan"]["open"] != true
-        || q.iter().any(|x| {
-            stamp(&x["asof"]).is_none_or(|s| {
-                date(s) != day
-                    || s > t + Duration::seconds(10)
-                    || (session::trading(t) && !session::fresh(t, s))
-            }) || x["price_change_ratio_pct"].as_f64().is_none()
-                || x["volume"].as_f64().unwrap_or_default() <= 0.
-        });
+    let expired = !price_ready(d, t);
     let context = breadth::context(d, up, n);
     let split = context.contains("分化");
     let p = &d["plan"];
@@ -62,6 +99,13 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
             0,
             vec!["news", "heat"],
             "休市暂停价格推理。仅检查有时间依据的新闻与热榜，历史计划不自动沿用。".into(),
+        )
+    } else if p["open"] == true && t.hour() * 100 + t.minute() < 930 {
+        (
+            "等待开盘",
+            0,
+            vec!["news", "heat"],
+            "日历已确认开市，开盘前只核查有时间依据的资讯和热榜。".into(),
         )
     } else if expired {
         (
@@ -112,6 +156,9 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
         )
     } else if let Some(error) = v["error"].as_str() {
         counter += &format!("。{error}");
+    }
+    if !expired && (1131..1300).contains(&(t.hour() * 100 + t.minute())) {
+        counter += "。午休仅核对上午盘后快照";
     }
     if candidate && split {
         counter += "。自选与市场方向分化"
@@ -187,13 +234,71 @@ pub fn cli() -> Result<()> {
     println!("已记录研究决定，下次采集生效，不涉及交易");
     Ok(())
 }
-#[test]
-fn events() {
-    let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
-    let ts = t.timestamp_millis();
-    let mut d = json!({"plan":{"open":true},"quotes":{"timestamp":ts,"item":[{"asof":ts,"price_change_ratio_pct":1,"volume":10}]},"breadth":{"timestamp":ts,"up":1,"down":9}});
-    assert_eq!(plan(&d, t, &V::Null)["priority"], 2);
-    d["plan"] = json!({"open":true,"confirmed":true,"plans":[{}]});
-    assert_eq!(plan(&d, t, &V::Null)["priority"], 1);
-    assert_eq!(plan(&d, t + Duration::minutes(5), &V::Null)["priority"], 0);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn at(time: &str) -> Time {
+        format!("2026-12-25T{time}:00+08:00").parse().unwrap()
+    }
+    fn fixture(t: Time) -> V {
+        let c: Config = toml::from_str(include_str!("../fins.example.toml")).unwrap();
+        let raw = demo(&c, t);
+        let (_, plan) = analyze(&c, &raw, t).unwrap();
+        json!({"plan":plan,"quotes":raw["quotes"],"breadth":{"timestamp":t.timestamp_millis(),"up":1,"down":9}})
+    }
+    #[test]
+    fn events() {
+        let t = at("10:00");
+        let data = fixture(t);
+        assert_eq!(plan(&data, t, &V::Null)["priority"], 2);
+        assert_eq!(
+            plan(&data, t + Duration::minutes(5), &V::Null)["priority"],
+            0
+        );
+        let closing = at("15:00");
+        assert_eq!(plan(&fixture(closing), closing, &V::Null)["priority"], 1);
+    }
+    #[test]
+    fn stale_preopen_lunch_and_unconfirmed_close() {
+        for time in ["00:01", "08:59", "09:29"] {
+            let t = at(time);
+            let event = plan(&fixture(t), t, &V::Null);
+            assert_eq!(event["event"], "等待开盘");
+            assert_eq!(event["priority"], 0);
+            assert_eq!(event["roles"], json!(["news", "heat"]));
+        }
+        assert!(price_ready(&fixture(at("09:30")), at("09:30")));
+        assert!(!price_ready(&fixture(at("09:29")), at("09:30")));
+        assert!(!price_ready(&fixture(at("10:10")), at("11:31")));
+        assert!(price_ready(&fixture(at("11:30")), at("12:58")));
+        assert!(price_ready(&fixture(at("12:58")), at("12:58")));
+        assert!(!price_ready(&fixture(at("12:59")), at("13:00")));
+        assert!(!price_ready(&fixture(at("14:59")), at("15:00")));
+        assert!(price_ready(&fixture(at("15:01")), at("21:31")));
+        let mut data = fixture(at("15:10"));
+        data["plan"]["confirmed"] = json!(false);
+        assert!(!price_ready(&data, at("15:11")));
+    }
+    #[test]
+    fn calendar_quotes_and_symbols_must_agree() {
+        let t = at("10:10");
+        let data = fixture(t);
+        for (key, value) in [
+            ("/plan/next", V::Null),
+            ("/plan/next", json!(date(t))),
+            ("/plan/open", V::Null),
+            ("/quotes/timestamp", json!(0)),
+            ("/quotes/item/0/volume", json!(0)),
+            ("/quotes/item/0/last_price", json!(0)),
+            ("/quotes/item/0/asof", V::Null),
+            (
+                "/quotes/item/0/thscode",
+                data["quotes"]["item"][1]["thscode"].clone(),
+            ),
+        ] {
+            let mut other = data.clone();
+            *other.pointer_mut(key).unwrap() = value;
+            assert!(!price_ready(&other, t), "{key}");
+        }
+    }
 }

@@ -291,6 +291,32 @@ fn invoke(role: &str, r: &Route, evidence: &str) -> Result<provider::Reply> {
     let _ = fs::remove_dir_all(dir);
     result
 }
+fn dated(value: &V, t: Time) -> bool {
+    stamp(value).is_some_and(|at| at <= t + Duration::seconds(10) && t - at < Duration::hours(24))
+}
+fn headlines(d: &V, t: Time) -> impl Iterator<Item = &V> {
+    rows(&d["news"])
+        .iter()
+        .filter(move |x| dated(&x[0], t) && !clean(&x[1]).trim().is_empty())
+        .take(3)
+}
+fn role_current(name: &str, d: &V, started: Time, check: Time) -> bool {
+    match name {
+        "news" => {
+            let mut selected = headlines(d, started).peekable();
+            selected.peek().is_some() && selected.all(|x| dated(&x[0], check))
+        }
+        "heat" => {
+            dated(&d["heatTime"], check)
+                && rows(&d["hot"])
+                    .iter()
+                    .take(5)
+                    .any(|v| !clean(v).trim().is_empty())
+        }
+        _ => chief::price_ready(d, check),
+    }
+}
+
 pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> {
     let plan = &d["plan"];
     let q = rows(&d["quotes"]["item"]);
@@ -329,18 +355,11 @@ pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> 
         ),
         (
             "news",
-            rows(&d["news"])
-                .iter()
-                .filter(|x| {
-                    stamp(&x[0]).is_some_and(|at| {
-                        at <= t + Duration::seconds(10) && t - at < Duration::hours(24)
-                    })
-                })
-                .take(3)
+            headlines(d, t)
                 .map(|x| clean(&x[1]))
                 .collect::<Vec<_>>()
                 .join(" / "),
-            !rows(&d["news"]).is_empty(),
+            role_current("news", d, t, t),
         ),
         (
             "heat",
@@ -350,7 +369,7 @@ pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> 
                 .map(clean)
                 .collect::<Vec<_>>()
                 .join(" · "),
-            !rows(&d["hot"]).is_empty(),
+            role_current("heat", d, t, t),
         ),
         ("technical", d["notes"].to_string(), count > 0),
         (
@@ -467,8 +486,20 @@ pub fn start(legacy: bool, display: impl Fn(V) + Send + 'static) -> Result<Sched
     Ok(scheduler)
 }
 #[cfg(test)]
+fn test_market_time() -> Time {
+    now()
+        .with_hour(10)
+        .unwrap()
+        .with_minute(15)
+        .unwrap()
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap()
+}
+#[cfg(test)]
 fn dispatch(s: &Settings, d: &V, display: &impl Fn(V)) -> Result<()> {
-    dispatch_if(s, d, display, &|| true)
+    dispatch_at(s, d, display, &|| true, test_market_time())
 }
 fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> bool) -> Result<()> {
     dispatch_at(s, d, display, valid, now())
@@ -480,6 +511,8 @@ fn dispatch_at(
     valid: &impl Fn() -> bool,
     t: Time,
 ) -> Result<()> {
+    let wall_start = Instant::now();
+    let check_time = || t + Duration::from_std(wall_start.elapsed()).unwrap_or_default();
     if !valid() {
         return Ok(());
     }
@@ -580,20 +613,6 @@ fn dispatch_at(
         {
             ready = false
         }
-        if name == "news" {
-            ready = ready
-                && rows(&d["news"]).iter().any(|x| {
-                    stamp(&x[0]).is_some_and(|at| {
-                        at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
-                    })
-                });
-        }
-        if name == "heat" {
-            ready = ready
-                && stamp(&d["heatTime"]).is_some_and(|at| {
-                    at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
-                });
-        }
         let sensitive = matches!(name, "risk" | "strategy");
         if sensitive && (mission["approval"] != true || !mission["blocked"].is_null()) {
             ready = false;
@@ -688,6 +707,10 @@ fn dispatch_at(
                 break;
             };
             let (i, name, r, note) = queue.remove(index);
+            if !role_current(name, d, t, check_time()) {
+                board["items"][i]["status"] = json!("依据已过期");
+                continue;
+            }
             if name == "strategy"
                 && mission["approval"] == true
                 && board["items"][8]["provider"] != "rust"
@@ -788,7 +811,7 @@ fn dispatch_at(
             board["tokens"] = json!(total);
             board["known"] = json!(known);
         }
-        let accepted = valid();
+        let accepted = valid() && role_current(name, d, t, check_time());
         let id = in_flight.remove(&i).ok_or("找不到预留编号")?;
         let reservation = state["pending"]
             .as_object_mut()
@@ -802,8 +825,12 @@ fn dispatch_at(
         if accepted {
             state["cache"][name] = entry.clone();
         }
-        board["items"][i]["last"] = entry;
-        board["items"][i]["status"] = json!(if ok { "复核完成" } else { "调用失败" });
+        if accepted {
+            board["items"][i]["last"] = entry;
+            board["items"][i]["status"] = json!(if ok { "复核完成" } else { "调用失败" });
+        } else {
+            board["items"][i]["status"] = json!("依据已过期");
+        }
         save(&file, &state.to_string())?;
     }
     Ok(())
@@ -827,6 +854,29 @@ mod tests {
         assert!(cached(&p, &r, 1));
         assert!(!cached(&p, &r, r.ttl));
     }
+    #[test]
+    fn queue_expiry_does_not_promote_unrelated_headlines() {
+        let t = test_market_time();
+        let fresh = t.timestamp_millis();
+        let oldest = (t - Duration::hours(24) + Duration::seconds(1)).timestamp_millis();
+        let d = json!({"news":[[oldest,"first"],[fresh,"second"],[fresh,""]],"hot":["heat"],"heatTime":oldest});
+        assert!(role_current("news", &d, t, t));
+        assert!(role_current("heat", &d, t, t));
+        assert!(!role_current("market", &d, t, t));
+        assert!(!role_current("news", &d, t, t + Duration::seconds(2)));
+        assert!(!role_current("heat", &d, t, t + Duration::seconds(2)));
+        assert!(role_current(
+            "news",
+            &d,
+            t + Duration::seconds(2),
+            t + Duration::seconds(2)
+        ));
+        assert_eq!(headlines(&d, t).count(), 2);
+        let empty = json!({"news":[[fresh,"    "]],"hot":[""],"heatTime":fresh});
+        assert!(!role_current("news", &empty, t, t));
+        assert!(!role_current("heat", &empty, t, t));
+    }
+
     #[test]
     fn roles_wait_for_data() {
         let v = evidence_for(&json!({}), now());
@@ -874,9 +924,30 @@ mod simulation {
         s.agents.insert("chief".into(), clone.clone());
         s.agents.insert("memory".into(), clone.clone());
         s.daily_calls = 3;
-        let d = json!({"plan":{"day":date(now()),"open":true},"quotes":{"item":[{"asof":now().timestamp_millis(),"volume":1,"price_change_ratio_pct":1}]}});
+        let t = test_market_time();
+        let c: Config = toml::from_str(include_str!("../fins.example.toml")).unwrap();
+        let raw = demo(&c, t);
+        let (_, plan) = analyze(&c, &raw, t).unwrap();
+        let d = json!({"plan":plan,"quotes":raw["quotes"]});
         let history = std::cell::RefCell::new(Vec::new());
         let display = |v| history.borrow_mut().push(v);
+        // Even a fully populated quote with today's readiness time must wait until the open.
+        let before = t.with_hour(8).unwrap();
+        let morning = demo(&c, before);
+        let (_, early) = analyze(&c, &morning, before).unwrap();
+        dispatch_at(
+            &s,
+            &json!({"plan":early,"quotes":morning["quotes"]}),
+            &display,
+            &|| true,
+            before,
+        )
+        .unwrap();
+        assert_eq!(history.borrow().last().unwrap()["calls"], 0);
+        assert_eq!(
+            history.borrow().last().unwrap()["chief"]["event"],
+            "等待开盘"
+        );
         let mut holiday = d.clone();
         holiday["plan"]["open"] = json!(false);
         holiday["plan"]["next"] = json!(date(now() + Duration::days(1)));
@@ -994,7 +1065,7 @@ mod simulation {
         s.agents.get_mut("sentiment").unwrap().model = "new-route".into();
         s.agents.get_mut("market").unwrap().model = "new-route".into();
         let active = std::cell::Cell::new(true);
-        dispatch_if(
+        dispatch_at(
             &s,
             &d,
             &|board| {
@@ -1003,6 +1074,7 @@ mod simulation {
                 }
             },
             &|| active.get(),
+            test_market_time(),
         )
         .unwrap();
         let ledger: V = serde_json::from_str(
