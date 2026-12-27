@@ -242,7 +242,11 @@ const list=Q.map((q,i)=>{
  const amount=f.values[q.thscode];
  add(flowBox,'small',f.kind+' · '+f.source+'　'+f.covered+'/'+f.total);
  add(flowBox,'p','主力净额　'+(Number.isFinite(amount)?amount.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 元':'缺失'));
- if(f.refresh)add(flowBox,'small',f.refresh+' · 最近尝试 '+time(Date.parse(f.checked)));
+ if(f.refresh){
+ const req=Date.parse(f.last_requested),checked=Date.parse(f.checked);
+ add(flowBox,'small',f.refresh+' · 本次请求 '+(f.attempts??'—'));
+ add(flowBox,'small','本地检查 '+(Number.isFinite(checked)?time(checked):'—')+' · 最近实际请求 '+(Number.isFinite(req)?time(req):'—'));
+ }
  if(f.basis)add(flowBox,'p',f.basis);
  if(f.levels){
  const table=add(flowBox,'table','');table.className='levels';

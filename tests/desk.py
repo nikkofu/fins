@@ -55,8 +55,10 @@ function listTest(){
  assert(activeCandle(bars,{...live,asof:ts-600000},when,'上午盘','已同步')[0]===bars);
  assert(activeCandle(bars,live,when,'上午盘','采集失败')[0]===bars);
  const f={kind:'sample',source:'fixture',asof:'2026-01-01',values:{X:null,Y:null},
+ refresh:'冷却至 16:00',checked:'2026-06-12T15:45:00+08:00',last_requested:'2026-06-12T15:00:00+08:00',attempts:0,
  covered:1,total:2,coverage:{net:1,expected:8},levels:{X:{large:{net:90000}}}};
  update({...initial,flows:[f]});draw();
+ assert(['本次请求 0','15:00','15:45','冷却至'].every(v=>$('#flows').textContent.includes(v)));
  assert($('#flows').textContent.includes('9.00')&&$('#flows').textContent.includes('—'));
  document.querySelectorAll('#watch button')[1].click();
  assert(!$('#flows').textContent.includes('9.00'));

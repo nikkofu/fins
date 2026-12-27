@@ -2,6 +2,7 @@
 import argparse
 import csv
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import fcntl
 import io
 import json
@@ -284,7 +285,7 @@ def read_flows(symbols):
     tiers=STATE/"supplement-flow-levels.csv"
     series={s:{} for s in symbols}
     pair=STATE/"supplement-flow-pair.json"
-    if pair.exists():
+    if pair.exists() or pair.is_symlink():
         if not pair.is_file() or pair.is_symlink() or pair.stat().st_size>65536:
             raise ValueError("invalid pair")
         payload=json.loads(pair.read_text())
@@ -298,20 +299,32 @@ def read_flows(symbols):
     def records(p):
         if payload is not None:
             content=payload["main" if p==path else "tiers"]
-            return list(csv.DictReader(io.StringIO(content))) if content else []
-        if not p.is_file() or p.is_symlink() or p.stat().st_size>65536:
-            raise ValueError("bad flow file")
-        with p.open(encoding="utf-8-sig",newline="") as f:
-            return list(csv.DictReader(f))
+            if p==tiers and content is None:return []
+        else:
+            if not p.is_file() or p.is_symlink() or p.stat().st_size>65536:
+                raise ValueError("bad flow file")
+            content=p.read_text(encoding="utf-8-sig")
+        expected=["source","thscode","asof"]+(["main_net_yuan"] if p==path else
+                       ["tier","inflow_yuan","outflow_yuan","net_yuan"])
+        reader=csv.DictReader(io.StringIO(content),strict=True)
+        if reader.fieldnames!=expected:raise ValueError("unexpected columns")
+        data=list(reader)
+        if not data or any(None in row or None in row.values() for row in data):
+            raise ValueError("invalid cached records")
+        return data
 
     def money(value):
         x=float(value)
-        if not math.isfinite(x) or abs(x)>1e15:
-            raise ValueError("invalid money")
+        try:
+            if not math.isfinite(x) or abs(x)>1e15 or Decimal(str(x))!=Decimal(value):
+                raise ValueError("invalid money")
+        except InvalidOperation as error:
+            raise ValueError("invalid decimal") from error
         return x
 
     day=None
     seen=set()
+    complete=set()
     for row in records(path):
         name=row["thscode"]
         if row["source"]!=SOURCE or name in seen:
@@ -321,23 +334,28 @@ def read_flows(symbols):
         if day and current!=day:
             raise ValueError("mixed dates")
         day=current
-        if row["main_net_yuan"] and name in series:
-            series[name][day]={"main":money(row["main_net_yuan"]),"levels":{}}
+        if row["main_net_yuan"]:
+            value=money(row["main_net_yuan"])
+            complete.add(name)
+            if name in series:
+                series[name][day]={"main":value,"levels":{}}
     if day and (payload is not None or tiers.is_file()):
+        present=set()
         for row in records(tiers):
             name=row["thscode"]
-            if row["source"]!=SOURCE or row["asof"]!=day or name not in series or day not in series[name]:
-                continue
             tier=row["tier"]
-            target=series[name][day]["levels"]
-            if tier not in TIERS or tier in target:
-                raise ValueError("invalid tier")
-            if row["net_yuan"]:
-                target[tier]=money(row["net_yuan"])
+            if (row["source"]!=SOURCE or row["asof"]!=day or name not in complete
+                    or tier not in TIERS or (name,tier) in present
+                    or row["inflow_yuan"] or row["outflow_yuan"] or not row["net_yuan"]):
+                raise ValueError("invalid tier or snapshot")
+            present.add((name,tier))
+            amount=money(row["net_yuan"])
+            if name in series:
+                series[name][day]["levels"][tier]=amount
     return series,day
 
 
-def fill_missing(series,day,fetched):
+def fill_missing(series,day,fetched,errors=None):
     """Within one session keep fields from an earlier request only for the same snapshot."""
     filled=0
     for symbol,history in fetched.items():
@@ -349,11 +367,16 @@ def fill_missing(series,day,fetched):
             series[symbol][day]=incoming
             filled+=1
             continue
-        # A revised main amount could imply revised components; never mix revisions.
-        if old["main"]!=incoming["main"]:
+        # Either a changed total or a changed known tier marks a different revision.
+        revised=old["main"]!=incoming["main"] or any(
+            incoming["levels"].get(k) is not None and incoming["levels"][k]!=amount
+            for k,amount in old["levels"].items())
+        if revised:
             if all(incoming["levels"].get(k) is not None for k in old["levels"]):
                 series[symbol][day]=incoming
                 filled+=1
+            elif errors is not None:
+                errors.append([symbol,"eastmoney","partial_revision"])
             continue
         for k,amount in incoming["levels"].items():
             if k in TIERS and amount is not None and old["levels"].get(k)!=amount:
@@ -363,10 +386,20 @@ def fill_missing(series,day,fetched):
 
 
 def fetch_flow(mode,symbols,exclusive_end,meta):
+    meta["attempts"]=0
     block=STATE/"eastmoney.cooldown"
-    if block.exists() and float(block.read_text())>time.time():
-        meta["errors"].append(["eastmoney","cooldown"])
-        return
+    if block.exists() or block.is_symlink():
+        try:
+            if block.is_symlink() or not block.is_file() or block.stat().st_size>64:raise ValueError()
+            boundary=float(block.read_text())
+            if not math.isfinite(boundary) or boundary<0:raise ValueError()
+            if boundary>time.time():
+                meta["cooldown_until"]=dt.datetime.fromtimestamp(boundary,SH).isoformat()
+                meta["errors"].append(["eastmoney","cooldown"])
+                return
+        except (ValueError,OSError,OverflowError):
+            meta["errors"].append(["eastmoney","invalid_cooldown"])
+            return
     try:
         existing,previous=read_flows(symbols)
     except (KeyError,ValueError,TypeError,OSError,csv.Error):
@@ -383,16 +416,18 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
         return
     order=wanted if mode=="fill" else wanted+[s for s in symbols if s not in wanted]
     results={s:{} for s in symbols}
-    meta["attempts"]=0
     for name in order:
         if meta["attempts"]:time.sleep(5)
         meta["attempts"]+=1
+        meta["last_requested"]=dt.datetime.now(SH).isoformat()
         value=request("eastmoney",name,exclusive_end)
         if not value or "error" in value:
             error=value.get("error","empty") if value else "empty"
             meta["errors"].append([name,"eastmoney",error])
             if error in ("Push2RateLimitError","timeout","unavailable","ConnectionError"):
-                atomic(block,str(time.time()+3600))
+                until=time.time()+3600
+                atomic(block,str(until))
+                meta["cooldown_until"]=dt.datetime.fromtimestamp(until,SH).isoformat()
                 break
         elif mode=="fill" and previous not in value:
             meta["errors"].append([name,"eastmoney","missing_target_date"])
@@ -405,7 +440,7 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
         meta["errors"].append(["eastmoney","kept_newer_cache"])
         return
     merged=existing if target==previous else {s:{} for s in symbols}
-    changed=fill_missing(merged,target,results)
+    changed=fill_missing(merged,target,results,meta["errors"])
     if order and not any(target in h for h in results.values()):
         return
     day,text=merge_flow(merged)
@@ -423,11 +458,17 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
     archive=STATE/"flow-archive"
     archive.mkdir(exist_ok=True)
     if previous and previous!=day:
-        atomic(archive/f"{previous}-main.csv",path.read_text())
-        if tiers.is_file():
-            old=tiers.read_text()
-            first=next(csv.DictReader(io.StringIO(old)),{})
-            if first.get("asof")==previous:atomic(archive/f"{previous}-levels.csv",old)
+        # Recover both mirrors from the same canonical snapshot, even if a previous
+        # run ended between the two compatibility CSV writes.
+        pair=STATE/"supplement-flow-pair.json"
+        if pair.is_file():
+            payload=json.loads(pair.read_text())
+            archived_main,archived_tiers=payload["main"],payload["tiers"]
+        else:
+            archived_main=path.read_text()
+            archived_tiers=tiers.read_text() if tiers.is_file() else None
+        atomic(archive/f"{previous}-main.csv",archived_main)
+        if archived_tiers:atomic(archive/f"{previous}-levels.csv",archived_tiers)
     atomic(STATE/"supplement-flow-pair.json",json.dumps({"main":text,"tiers":details if count else None}))
     if count:atomic(tiers,details)
     elif tiers.exists():tiers.unlink()
@@ -446,10 +487,19 @@ def refresh(mode,symbols):
         fetch_daily(symbols,checked,exclusive_end,primary,meta)
     if mode in ("flow","fill","all"):
         fetch_flow(mode,symbols,exclusive_end,meta)
+        path=STATE/"supplement-flow-status.json"
+        requested=meta.get("last_requested")
+        if requested is None:
+            try:
+                if not path.is_symlink() and path.is_file() and path.stat().st_size<=65536:
+                    prior=json.loads(path.read_text())
+                    requested=prior.get("last_requested")
+            except (OSError,ValueError,TypeError,AttributeError):pass
         status={"checked":meta["checked"],"latest_allowed":meta["latest_allowed"],
+            "attempts":meta["attempts"],"last_requested":requested,
             "close_verified":closed,"result":meta.get("flow"),
             "issues":[e[-1] for e in meta["errors"] if "eastmoney" in e]}
-        atomic(STATE/"supplement-flow-status.json",json.dumps(status))
+        atomic(path,json.dumps(status))
     atomic(STATE/"supplement-status.json",json.dumps(meta))
     return meta
 

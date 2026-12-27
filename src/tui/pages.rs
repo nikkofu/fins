@@ -467,11 +467,14 @@ impl App {
                                 ))
                             }
                             if let Some(note) = f["refresh"].as_str() {
+                                p.detail.push(note.to_owned());
                                 p.detail.push(format!(
-                                    "{} · 最近尝试 {}",
-                                    note,
-                                    clean(&f["checked"]).chars().take(19).collect::<String>()
-                                ))
+                                    "本地检查 {}   本次请求 {}",
+                                    clean(&f["checked"]).chars().take(19).collect::<String>(),
+                                    val(&f["attempts"])
+                                ));
+                                p.detail
+                                    .push(format!("最近实际请求 {}", val(&f["last_requested"])));
                             }
                             if f["levels"].is_object() {
                                 let count = &f["coverage"];

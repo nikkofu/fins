@@ -94,6 +94,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"9","账本损坏，不展示模拟金额")
         assert (state/"paper.json").read_bytes()==damaged
         check(b"5","12345.67")
+        (state/"eastmoney.cooldown").write_text(str(time.time()+3600))
+        (state/"supplement-flow-status.json").write_text(json.dumps({"issues":["cooldown"],"attempts":0}))
+        check(b"r","冷却至")
         check(b"/601398\r","1 / 3")
         check(b"\x1b","详情   1 / 3")
         check(b"j","▸ 000002.SZ")

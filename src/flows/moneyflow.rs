@@ -118,7 +118,7 @@ fn convert(input: impl Read, c: &Config, t: Time, selected: Option<&str>) -> Res
 
 pub(super) fn run(c: &Config, path: &str, selected: Option<&str>, import: bool) -> Result<()> {
     let path = Path::new(path);
-    let meta = path.metadata()?;
+    let meta = path.symlink_metadata()?;
     if !meta.is_file() || meta.len() > MAX_SIZE {
         return Err("仅接受 32 MiB 内普通 CSV 文件".into());
     }

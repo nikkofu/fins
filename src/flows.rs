@@ -181,7 +181,7 @@ fn parse(raw: &[u8], c: &Config, t: Time) -> Result<V> {
 }
 fn read(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
-    if !fs::metadata(path)?.is_file() {
+    if !fs::symlink_metadata(path)?.is_file() {
         return Err("仅支持普通 CSV 文件".into());
     }
     let f = fs::File::open(path)?;
@@ -286,11 +286,29 @@ pub fn snapshot(c: &Config) -> V {
     if let Ok(raw) = read("state/supplement-flow-status.json")
         && let Ok(info) = serde_json::from_slice::<V>(&raw)
     {
-        let msg = refresh_message(&info);
+        let mut msg = refresh_message(&info).to_owned();
+        let retry = read("state/eastmoney.cooldown")
+            .ok()
+            .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .and_then(|v| stamp(&json!((v * 1000.).ceil() as i64)))
+            .filter(|v| *v > t);
+        if let Some(until) = retry {
+            msg += &format!(" · 冷却至 {}", until.format("%m-%d %H:%M:%S"));
+        }
+        let requested = info
+            .get("last_requested")
+            .and_then(V::as_str)
+            .and_then(|s| s.parse::<Time>().ok())
+            .filter(|x| *x <= t + Duration::seconds(10))
+            .map(|x| x.with_timezone(t.offset()).to_rfc3339());
         let mut found = false;
         for group in groups.iter_mut().filter(|g| g["kind"] == "补充来源") {
             group["refresh"] = json!(msg);
             group["checked"] = info["checked"].clone();
+            group["last_requested"] = json!(requested);
+            group["attempts"] = json!(info["attempts"].as_u64());
+            group["retry_after"] = json!(retry.map(|x| x.to_rfc3339()));
             found = true
         }
         if !found && !rows(&info["issues"]).is_empty() {
@@ -301,17 +319,22 @@ pub fn snapshot(c: &Config) -> V {
 }
 fn refresh_message(info: &V) -> &'static str {
     let issues = rows(&info["issues"]);
-    if issues
-        .iter()
-        .any(|v| matches!(v.as_str(), Some("Push2RateLimitError" | "cooldown")))
-    {
-        if info["result"].is_null() {
+    if issues.iter().any(|v| v == "invalid_cooldown") {
+        "冷却记录异常 · 暂停请求"
+    } else if issues.iter().any(|v| v == "invalid_cache") {
+        "缓存校验失败 · 暂停请求"
+    } else if issues.iter().any(|v| v == "partial_revision") {
+        "分档修订不完整 · 保留原记录"
+    } else if issues.iter().any(|v| v == "cooldown") {
+        "上次检查处于冷却期 · 零请求"
+    } else if issues.iter().any(|v| v == "Push2RateLimitError") {
+        if info["result"]["changed"].as_u64().unwrap_or(0) == 0 {
             "资金来源限流 · 暂无新数据"
         } else {
             "资金来源限流 · 部分更新"
         }
     } else if !issues.is_empty() {
-        if info["result"].is_null() {
+        if info["result"]["changed"].as_u64().unwrap_or(0) == 0 {
             "未能刷新 · 仅供回看"
         } else {
             "存在缺失 · 部分更新"
@@ -432,4 +455,15 @@ fn levels_are_explicit_and_do_not_impute() {
     ] {
         assert!(run(&format!("{row}\n{bad}")).is_err())
     }
+}
+
+#[test]
+fn source_messages_do_not_claim_freshness_on_zero_requests() {
+    assert!(refresh_message(&json!({"issues":["cooldown"]})).contains("零请求"));
+    assert!(refresh_message(&json!({"issues":["invalid_cache"]})).contains("暂停请求"));
+    assert!(refresh_message(&json!({"issues":["partial_revision"]})).contains("保留原记录"));
+    assert!(
+        refresh_message(&json!({"issues":["Push2RateLimitError"],"result":{"changed":0}}))
+            .contains("暂无新数据")
+    );
 }
