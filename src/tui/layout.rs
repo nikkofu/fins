@@ -133,7 +133,7 @@ impl App {
             if self.tab == 0 && !self.help {
                 page.head.truncate(1);
                 page.head
-                    .push((DIM, "代码             最新       涨跌幅".into()));
+                    .push((DIM, "代码   最新   涨跌幅   Enter 日 K".into()));
             }
         } else {
             frame.extend(wrap(&tabs, w).into_iter().map(|x| (TEAL, x)));
@@ -155,6 +155,12 @@ impl App {
                 })
                 .collect();
             self.index = self.index.min(matches.len().saturating_sub(1));
+            if self.tab == 0 {
+                self.focused_symbol = matches
+                    .get(self.index)
+                    .and_then(|&idx| self.data["quotes"]["item"][idx]["thscode"].as_str())
+                    .map(str::to_owned);
+            }
             if let Some(&chosen) = matches.get(self.index) {
                 page.detail = self.page(detail_width, chosen).detail;
                 page.list = matches.iter().map(|&i| page.list[i].clone()).collect();
@@ -282,27 +288,37 @@ impl App {
         frame
     }
     pub(super) fn draw(&mut self) -> Result<()> {
-        let size = terminal::size()?;
+        let (cols, lines) = terminal::size()?;
+        let size = (cols.min(512), lines.min(200));
         let w = usize::from(size.0.saturating_sub(2)).max(1);
-        let frame = self.frame(size.0, size.1);
+        let frame: Vec<Line> = if let Some(chart) = self.chart.as_ref().filter(|_| !self.help) {
+            chart.render(self, w, usize::from(size.1))
+        } else {
+            self.frame(size.0, size.1)
+                .into_iter()
+                .map(|line| vec![line])
+                .collect()
+        };
         let mut buf = Vec::new();
         if size != self.size {
             self.previous.clear();
             self.size = size;
             queue!(buf, Clear(ClearType::All))?
         }
-        for (i, (color, line)) in frame.iter().enumerate() {
-            if self.previous.get(i) == frame.get(i) {
+        for (i, line) in frame.iter().enumerate() {
+            if self.previous.get(i) == Some(line) {
                 continue;
             }
-            let text = wrap(line, w).into_iter().next().unwrap_or_default();
-            queue!(
-                buf,
-                MoveTo(0, i as u16),
-                Clear(ClearType::CurrentLine),
-                Ink(*color),
-                Print(text)
-            )?
+            queue!(buf, MoveTo(0, i as u16), Clear(ClearType::CurrentLine))?;
+            let mut remaining = w;
+            for (color, span) in line {
+                if remaining == 0 {
+                    break;
+                }
+                let text = wrap(span, remaining).into_iter().next().unwrap_or_default();
+                remaining = remaining.saturating_sub(text.width());
+                queue!(buf, Ink(*color), Print(text))?;
+            }
         }
         self.previous = frame;
         let mut out = stdout().lock();

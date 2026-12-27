@@ -15,7 +15,7 @@ cargo build --release --locked
 ./start.sh tui --demo
 ```
 
-演示在内存中生成虚构代码，按 **2** 查看用量，**3** 查看任务，**6** 后按 **Enter** 查看历史验证。按 **q** 退出。无需创建配置或连接服务。
+演示在内存中生成虚构代码，按 **Enter** 查看日 K，**2** 查看用量，**3** 查看任务，**6** 后按 **Enter** 查看历史验证。按 **q** 退出。无需创建配置或连接服务。
 
 开始个人研究前执行 `cp -n fins.example.toml fins.toml`。编辑 [配置示例](fins.example.toml) 的本地副本 `fins.toml` 设置自选和筛选参数。创建空白密钥文件时使用 `(umask 077; cp -n .env.example .env)`。在本机 `.env` 填入一行 `FUYAO_API_KEY=你的实际密钥`，不添加引号或空格。也可使用环境变量或 [macOS 钥匙串](docs/data.md)。
 
@@ -26,7 +26,7 @@ cargo build --release --locked
 |想做什么|命令|
 |---|---|
 |浏览合成样本，不接触本机数据| `./start.sh tui --demo` |
-|浏览自选、行情与信号| `./start.sh tui` |
+|浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K |
 |按角色核对调用、预留和 Token| `./start.sh usage`，按 Enter 展开 |
 |筛选快讯或任务| `./start.sh tui news` 或 `./start.sh tui agents`，按 / 搜索 |
 |核对采集与验收覆盖| `./start.sh tui health` |

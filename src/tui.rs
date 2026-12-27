@@ -13,6 +13,7 @@ use std::{
     time::{Duration as Wait, Instant},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+mod chart;
 mod history;
 mod layout;
 mod pages;
@@ -174,6 +175,7 @@ fn meter(used: u64, limit: Option<u64>) -> String {
     let n = (used.saturating_mul(14) / l).min(14) as usize;
     format!("{}{}  {used} / {l}", "━".repeat(n), "┄".repeat(14 - n))
 }
+type Line = Vec<(Color, String)>;
 #[derive(Default)]
 struct App {
     tab: usize,
@@ -193,7 +195,9 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
-    previous: Vec<(Color, String)>,
+    focused_symbol: Option<String>,
+    chart: Option<chart::Inspection>,
+    previous: Vec<Line>,
     size: (u16, u16),
     help: bool,
     data: V,
@@ -234,7 +238,10 @@ impl App {
             Err(_) => {
                 self.connected = false;
                 tag.clear();
-                if let Ok(d) = desk::payload() {
+                if let Ok(mut d) = desk::payload() {
+                    if let Ok(c) = config() {
+                        desk::supplement(&mut d, &c);
+                    }
                     self.data = d
                 }
             }
@@ -293,6 +300,8 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        self.chart = None;
+        self.focused_symbol = None;
         self.train = false;
         self.query.clear();
         self.editing = false;
@@ -412,6 +421,9 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             app.index = 0;
             app.scroll = 0;
+            continue;
+        }
+        if !app.help && app.chart_key(k.code) {
             continue;
         }
         match k.code {
