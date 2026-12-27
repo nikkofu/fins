@@ -295,3 +295,17 @@ prepare 保存只读本机二进制副本与内容摘要，不复制密钥、行
 `./start.sh supplement fill` 只为当前已缓存的观察日补取缺失的自选与档位。初次取数仍用 `./start.sh supplement flow`。fill 优先缺少主力净额的代码，再检查分档不全的代码。冷却、没有目标日期或数据已完整时不访问来源。普通刷新也先查缺失项，避免重复消耗有限的请求次数。若不同批次日期不同，不将其合并。遇到同日主力金额修订且新记录缺少原有档位时，保留原记录。金额 0 是有效数值。
 
 新版先以单次替换更新 state/supplement-flow-pair.json 内的成对数据，再导出旧版本兼容 CSV。观察日更新后，旧数据另存入 state/flow-archive。补充来源与本地授权文件保持完全分离，不用于价格推理。
+
+### 已授权的 Tushare moneyflow 导出
+
+仅处理自己获准在本机使用的导出文件。请把文件放在忽略目录 state 下。此功能不需要 Tushare 令牌，不访问网络。先用只读命令核对日期与字段覆盖，再决定是否导入。
+
+```bash
+./start.sh flows verify-moneyflow state/moneyflow.csv 20261225
+./start.sh flows import-moneyflow state/moneyflow.csv 20261225
+./start.sh tui flows --offline
+```
+
+原始文件是 UTF-8 CSV，最大 32 MiB。所需列见 [模板](examples/moneyflow.csv)。额外列忽略，按当前自选过滤。若自选命中多日，必须显式指定其中一日。重复代码、同日重复行、异常金额、未来日期或缺少金额列会拒绝写入。导入只替换 state/local-moneyflow.csv，独立于通用授权模板和补充来源。
+
+金额按 [Tushare 官方字段定义](https://tushare.pro/document/2?doc_id=170) 从万元换算为元，支持到人民币分。此处使用四档主动买入和卖出金额，不采用成交手数字段。净额另有口径，未由分档数字推导，不把 net_mf_amount 当作主力净流入。日级数据不含就绪时间。verify-moneyflow 不写入资金记录，也不能证明文件来源授权。运行 `python3 tests/moneyflow.py` 可对合成文件做隔离转换、回滚与终端验证。

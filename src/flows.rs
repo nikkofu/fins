@@ -1,5 +1,6 @@
 //! Optional local data. Never include these records in model input or trading rules.
 use super::*;
+mod moneyflow;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 const LOCAL: &str = "state/local-flows.csv";
@@ -271,6 +272,17 @@ pub fn snapshot(c: &Config) -> V {
             }
         }
     }
+    if std::path::Path::new(moneyflow::FILE).exists() {
+        let mut data = read(moneyflow::FILE)
+            .and_then(|b| parse_tiers(&b, c, t))
+            .unwrap_or_default();
+        if data["source"] != moneyflow::SOURCE {
+            data = json!({"error":"moneyflow 文件与自选或来源不匹配"})
+        }
+        data["kind"] = json!("本地导出");
+        data["basis"] = json!("主动买卖额 · 全部为日级记录，净额未推导");
+        groups.push(data);
+    }
     if let Ok(raw) = read("state/supplement-flow-status.json")
         && let Ok(info) = serde_json::from_slice::<V>(&raw)
     {
@@ -315,6 +327,19 @@ fn refresh_message(info: &V) -> &'static str {
 }
 pub fn cli(c: &Config) -> Result<()> {
     let args = env::args().skip(2).collect::<Vec<_>>();
+    if let [verb, path, rest @ ..] = args.as_slice()
+        && matches!(verb.as_str(), "verify-moneyflow" | "import-moneyflow")
+    {
+        if rest.len() > 1 {
+            return Err("只允许指定一个交易日".into());
+        }
+        return moneyflow::run(
+            c,
+            path,
+            rest.first().map(String::as_str),
+            verb == "import-moneyflow",
+        );
+    }
     match args.as_slice() {
         [] => (),
         [verb, path]

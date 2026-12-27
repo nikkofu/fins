@@ -218,9 +218,10 @@ const list=Q.map((q,i)=>{
  add(flowBox,'small',f.kind+' · '+f.source+'　'+f.covered+'/'+f.total);
  add(flowBox,'p','主力净额　'+(Number.isFinite(amount)?amount.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 元':'缺失'));
  if(f.refresh)add(flowBox,'small',f.refresh+' · 最近尝试 '+time(Date.parse(f.checked)));
+ if(f.basis)add(flowBox,'p',f.basis);
  if(f.levels){
  const table=add(flowBox,'table','');table.className='levels';
- const header=add(table,'tr','');for(const label of ['档位','流入','流出','净额'])add(header,'th',label);
+ const header=add(table,'tr','');for(const label of (f.basis?['档位','买入','卖出','净额']:['档位','流入','流出','净额']))add(header,'th',label);
  for(const [key,title] of Object.entries({super_large:'超大',large:'大单',medium:'中单',small:'小单'})){
  const line=add(table,'tr','');add(line,'td',title);
  for(const k of ['inflow','outflow','net']){

@@ -368,6 +368,16 @@ impl App {
                                     .map(|age| format!("数据时差 {age} 秒"))
                                     .unwrap_or_else(|| "日级，延迟未知".into())
                             ));
+                            if let Some(basis) = f["basis"].as_str() {
+                                p.detail.push(basis.to_owned());
+                                p.detail.push(format!(
+                                    "买入 {}/{}   卖出 {}/{}",
+                                    val(&f["coverage"]["inflow"]),
+                                    val(&f["coverage"]["expected"]),
+                                    val(&f["coverage"]["outflow"]),
+                                    val(&f["coverage"]["expected"])
+                                ))
+                            }
                             if let Some(note) = f["refresh"].as_str() {
                                 p.detail.push(format!(
                                     "{} · 最近尝试 {}",
@@ -383,15 +393,22 @@ impl App {
                                     val(&count["expected"])
                                 ));
                                 p.detail.push(
-                                    "档位             流入            流出            净额".into(),
+                                    if f["basis"].is_string() {
+                                        "档位             买入            卖出            净额"
+                                    } else {
+                                        "档位             流入            流出            净额"
+                                    }
+                                    .into(),
                                 );
                                 for (tier, label) in flows::TIERS {
                                     let part = &f["levels"][s][tier];
                                     if w < 57 {
                                         p.detail.push(format!("{label}  净 {}", val(&part["net"])));
                                         p.detail.push(format!(
-                                            "  入 {}  出 {}",
+                                            "  {} {}  {} {}",
+                                            if f["basis"].is_string() { "买" } else { "入" },
                                             val(&part["inflow"]),
+                                            if f["basis"].is_string() { "卖" } else { "出" },
                                             val(&part["outflow"])
                                         ))
                                     } else {
