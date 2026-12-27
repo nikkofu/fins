@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"i","演示 日 K")
         check(b"\r","行情")
         resize(138,32)
-        check(b"r2","AI 用量")
+        check(b"r2","单次峰值 780")
         check(b"j\r","调用超时")
         check(b"[","演示只提供")
         check(b"t","AI 用量")

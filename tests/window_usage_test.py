@@ -58,6 +58,28 @@ class UsageWindow(unittest.TestCase):
             self.assertTrue(r["attribution_complete"])
             self.assertEqual(r["totals"]["attempts"],2)
 
+    def test_calibration_stops_at_the_window_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def task(start,at,size,reserve):
+                return dict(result=dict(started=start,at=at,reserved_tokens=reserve,
+                    ok=False,usage=dict(total=size,input=1,output=size-1)))
+            events=[task(5,7,900,10),task(10,12,30,10),task(13,14,10,10),
+                    task(16,17,12,None),task(20,25,40,30),task(30,55,500,10)]
+            (root/"19700101-agents.json").write_text(json.dumps(dict(calls=len(events),history=events)))
+            result=report_usage(root,10,45)
+            for summary in [result["totals"],result["days"][0]]:
+                self.assertEqual(summary["peak_tokens"],40)
+                self.assertEqual(summary["comparable"],3)
+                self.assertEqual(summary["above_reserve"],2)
+                self.assertEqual(summary["excess_tokens"],30)
+                self.assertEqual(summary["largest_excess"],20)
+                self.assertEqual(summary["reserved_at_end"],10)
+            empty=report_usage(root,29,45)["totals"]
+            self.assertIsNone(empty["peak_tokens"])
+            self.assertIsNone(empty["above_reserve"])
+            self.assertIsNone(empty["excess_tokens"])
+
     def test_invalid_does_not_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

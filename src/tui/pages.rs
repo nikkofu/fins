@@ -290,6 +290,13 @@ impl App {
                                     val(&item["total"]),
                                     val(&item["reserve"])
                                 ));
+                                if let (Some(total), Some(reserve)) =
+                                    (item["total"].as_u64(), item["reserve"].as_u64())
+                                    && total > reserve
+                                {
+                                    p.detail
+                                        .push(format!("  ↳ 超出预留 {} Token", total - reserve));
+                                }
                                 if item["ok"] == false {
                                     p.detail.push(format!(
                                         "  ↳ {}",
@@ -313,6 +320,22 @@ impl App {
                             val(&g["superseded"]),
                             val(&g["cost_units"])
                         ));
+                        p.detail.push(format!(
+                            "单次峰值 {}   超出预留 {} / {} 笔",
+                            val(&g["peak_tokens"]),
+                            val(&g["above_reserve"]),
+                            val(&g["comparable"])
+                        ));
+                        if let Some(above) = g["above_reserve"].as_u64().filter(|n| *n > 0) {
+                            p.detail.push(format!(
+                                "{above} 笔合计超出 {} Token，单笔最多超出 {}",
+                                val(&g["excess_tokens"]),
+                                val(&g["largest_excess"])
+                            ));
+                        } else if g["comparable"] == 0 {
+                            p.detail
+                                .push("没有同时具备预留和回执的调用，无法比较。".into());
+                        }
                         p.detail
                             .push("Enter 查看逐次调用。— 表示未知，缓存不重复计入。".into())
                     }

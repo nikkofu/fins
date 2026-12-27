@@ -15,7 +15,8 @@ def totals():
     return dict(attempts=0, completed=0, failed=0, unfinished=0, superseded=0,
                 receipts=0, unknown=0, input=None, output=None, cache_reads=None, cache_receipts=0,
                 token_total=None, reserved_at_end=None, unknown_reservations=0,
-                charged_units=None, priced=0)
+                charged_units=None, priced=0, peak_tokens=None, comparable=0,
+                above_reserve=None, excess_tokens=None, largest_excess=None)
 
 
 def accumulate(out, value, end, pending):
@@ -34,6 +35,13 @@ def accumulate(out, value, end, pending):
         if (isinstance(usage,dict) and all(count(usage.get(k)) for k in ("input","output","total"))
                 and usage["total"] >= usage["input"] + usage["output"]):
             out["receipts"] += 1
+            out["peak_tokens"] = max(out["peak_tokens"] or 0,usage["total"])
+            if count(value.get("reserved_tokens")):
+                gap = max(0,usage["total"]-value["reserved_tokens"])
+                out["comparable"] += 1
+                out["above_reserve"] = (out["above_reserve"] or 0)+int(gap>0)
+                out["excess_tokens"] = (out["excess_tokens"] or 0)+gap
+                out["largest_excess"] = max(out["largest_excess"] or 0,gap)
             for field, key in (("input","input"),("output","output"),("token_total","total")):
                 out[field] = (out[field] or 0) + usage[key]
             if count(usage.get("cached")):

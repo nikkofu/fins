@@ -56,6 +56,14 @@ agents.toml 中 reserve_tokens 在每次模型启动前占用当日额度。收�
 - reported_total 只合计实际回执，未知值为 null。缓存读取可能已包含在输入中，不再直接相加。unknown_receipts 包含失败、尚未完成及没有用量回执的调用。saved_reservation 是已落盘预留，旧版缺失时不推算为实际用量。
 - token_totals_match 只核对有回执的累计数与已保存计数，不代表每次调用都有完整回执。回执合计不符时命令以非零状态退出。标记 superseded 的迟到任务仍按实际回执计入。
 
+### 校准单次预留
+
+在用量页选中角色查看单次已报峰值和超出预留的笔数，按 Enter 追溯每笔差额。`./start.sh usage --json` 的 details 和每组 usage 都记录以下字段，`scripts/soak.py --window 窗口名 --report --audit` 按长测时间独立计算。
+
+- `peak_tokens` 是单笔完整回执的最高用量。`comparable` 只统计同时有回执和当时预留的记录。未结算或缺回执不能据此估算实际用量。
+- `above_reserve` 是实际回执超过当次预留的次数。`excess_tokens` 只累加每笔超出部分，低用量的节省不抵扣超出值。`largest_excess` 是单笔最大差额。
+- 无可比记录时，超出次数与差额均保持未知。调用失败但已产生完整回执时也计入。窗口内发起但到窗口结束仍未结算的调用只列预留。没有自动更改额度或触发补测调用。
+
 ### 启动前核对账本
 
 每轮自动调度先检查当天调用明细和预留。终端的用量页显示冲突或资料不足的提示，`./start.sh usage --json` 的 `integrity` 给出状态和原因。回执缺失与账本矛盾分开处理。

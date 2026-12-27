@@ -39,6 +39,11 @@ struct Group {
     samples: [u64; 4],
     cost: u64,
     priced: u64,
+    peak: Option<u64>,
+    comparable: u64,
+    above: u64,
+    excess: u64,
+    largest_excess: u64,
 }
 impl Group {
     fn add(&mut self, r: &V, unfinished: bool) -> Result<()> {
@@ -59,6 +64,16 @@ impl Group {
                 self.samples[i] += 1;
             }
         }
+        if !unfinished && let Some(total) = r["usage"]["total"].as_u64() {
+            self.peak = Some(self.peak.unwrap_or(0).max(total));
+            if let Some(saved) = r["reserved_tokens"].as_u64() {
+                let gap = total.saturating_sub(saved);
+                self.comparable += 1;
+                self.above += u64::from(gap > 0);
+                self.excess = self.excess.checked_add(gap).ok_or("超预留统计溢出")?;
+                self.largest_excess = self.largest_excess.max(gap);
+            }
+        }
         self.known = self.samples[3];
         Ok(())
     }
@@ -68,6 +83,10 @@ impl Group {
                "unfinished":self.unfinished,"receipts":self.known,"unknown":self.count-self.known,
                "reported_input":value(0),"reported_cached":value(1),"cache_receipts":self.samples[1],
                "reported_output":value(2),"reported_total":value(3),
+               "peak_tokens":self.peak,"comparable":self.comparable,
+               "above_reserve":(self.comparable>0).then_some(self.above),
+               "excess_tokens":(self.comparable>0).then_some(self.excess),
+               "largest_excess":(self.comparable>0).then_some(self.largest_excess),
                "priced":self.priced,"cost_units":(self.priced>0).then_some(self.cost)})
     }
 }
@@ -217,4 +236,29 @@ fn preserves_unknowns_and_boundaries() {
     assert!(validate(&state).is_err());
     let old = json!({"calls":1,"cache":{"market":{"ok":true}}});
     assert!(summarize("20261225", &old).unwrap()["details"]["reported_total"].is_null());
+}
+
+#[test]
+fn calibration_uses_only_matching_pairs_and_preserves_missing_receipts() {
+    let mut group = Group::default();
+    group.add(&json!({"reserved_tokens":25}), true).unwrap();
+    group.add(&json!({"usage":{"total":33}}), false).unwrap();
+    let partial = group.summary();
+    assert_eq!(partial["peak_tokens"], 33);
+    assert_eq!(partial["comparable"], 0);
+    assert!(partial["above_reserve"].is_null());
+    assert!(partial["excess_tokens"].is_null());
+    group
+        .add(&json!({"reserved_tokens":7,"usage":{"total":3}}), false)
+        .unwrap();
+    assert_eq!(group.summary()["above_reserve"], 0);
+    for (total, saved) in [(9, 9), (24, 8), (43, 30)] {
+        group.add(&json!({"reserved_tokens":saved,"usage":{"total":total},"ok":false,"superseded":true}),false).unwrap();
+    }
+    let compared = group.summary();
+    assert_eq!(compared["peak_tokens"], 43);
+    assert_eq!(compared["above_reserve"], 2);
+    assert_eq!(compared["comparable"], 4);
+    assert_eq!(compared["excess_tokens"], 29);
+    assert_eq!(compared["largest_excess"], 16);
 }
