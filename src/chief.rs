@@ -4,20 +4,14 @@ mod approval;
 pub(crate) use approval::decide;
 use std::io::BufRead;
 pub fn validation(c: &Config) -> V {
-    let Some(v) = fs::read_to_string("state/validation.json")
-        .ok()
-        .and_then(|s| serde_json::from_str::<V>(&s).ok())
-    else {
-        return V::Null;
+    let v = match validation::current() {
+        Ok(v) => v,
+        Err(_) => return json!({"error":"留出实验与归档核对失败，暂停引用"}),
     };
-    if v["symbols"] != json!(c.symbols)
-        || v["min_gain"] != c.min_gain
-        || v["max_gain"] != c.max_gain
-        || v["min_breadth"] != c.min_breadth
-    {
+    if v["verified"] != true || !validation::matches_settings(&v, c) {
         return V::Null;
     }
-    json!({"experiment":v["experiment"],"method":v["method"],"matched":v["holdout"]["matched"],"excess":v["holdout"]["excess_pct"],"asof":v["holdout"]["last"],"fee":v["fee_bps"],"slip":v["slippage_bps"]})
+    json!({"days":v["session_summary"]["holdout"]["days"],"experiment":v["experiment"],"method":v["method"],"matched":v["holdout"]["matched"],"excess":v["holdout"]["excess_pct"],"asof":v["holdout"]["last"],"fee":v["fee_bps"],"slip":v["slippage_bps"]})
 }
 fn prior() -> Result<V> {
     for i in 1..=30 {
@@ -111,10 +105,13 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
             counter.push('。')
         }
         counter += &format!(
-            "截至 {} 的留出段共 {} 笔，平均相对基准 {excess:+.3} 个百分点，存在选样与成交偏差",
+            "截至 {} 的留出段共 {} 笔、{} 个入场日，平均相对基准 {excess:+.3} 个百分点，存在选样与成交偏差",
             clean(&v["asof"]),
-            v["matched"]
+            v["matched"],
+            v["days"]
         )
+    } else if let Some(error) = v["error"].as_str() {
+        counter += &format!("。{error}");
     }
     if candidate && split {
         counter += "。自选与市场方向分化"

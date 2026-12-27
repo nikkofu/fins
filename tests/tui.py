@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"\r","买入日行情缺失")
         check(b"v","训练段")
         check(b"\r","Enter 查看历史验证")
+        (state/"validation.json").write_text(json.dumps({"experiment":"20261225-1234567","method":"gap-open-paired-v1"}))
+        check(b"\r","报告与归档无法核对")
         check(b"8","收盘证据")
         check(b"7","test   采样中")
         check(b"8","收盘证据")

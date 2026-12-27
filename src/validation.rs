@@ -235,11 +235,19 @@ fn archive(input: &V, report: &V) -> Result<String> {
     Ok(id)
 }
 
-fn reproduce(id: &str) -> Result<V> {
+fn read_json(path: &Path) -> Result<V> {
+    let raw = provider::read_limited(path, 16 * 1024 * 1024)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+fn verified(id: &str) -> Result<V> {
     if !(15..=48).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
         return Err("实验编号无效".into());
     }
-    let raw: V = serde_json::from_str(&fs::read_to_string(format!("{ARCHIVES}/{id}.json"))?)?;
+    let dir = Path::new(ARCHIVES);
+    if dir.is_symlink() {
+        return Err("实验目录不能使用符号链接".into());
+    }
+    let raw = read_json(&dir.join(format!("{id}.json")))?;
     let cached = &raw["report"];
     if raw["schema"] != 1 || raw["id"] != id || cached["method"] != METHOD {
         return Err("报告编号或计算方法不匹配".into());
@@ -253,7 +261,7 @@ fn reproduce(id: &str) -> Result<V> {
         interval_seconds: 300,
         auto_review: false,
     })?;
-    let report = calculate(
+    let mut report = calculate(
         &c,
         &raw["input"],
         serde_json::from_value(cached["fee_bps"].clone())?,
@@ -262,15 +270,109 @@ fn reproduce(id: &str) -> Result<V> {
     if &report != cached {
         return Err("独立重算与已保存的逐笔记录不一致，原报告保持不变".into());
     }
+    report["experiment"] = json!(id);
+    report["build"] = raw["build"].clone();
+    Ok(report)
+}
+
+fn reproduce(id: &str) -> Result<V> {
+    let report = verified(id)?;
     Ok(
-        json!({"id":id,"verified":true,"original_build":raw["build"],"verifier_build":env!("FINS_BUILD"),
+        json!({"id":id,"verified":true,"original_build":report["build"],"verifier_build":env!("FINS_BUILD"),
              "method":METHOD,"holdout_signals":report["holdout"]["signals"],"matched":report["holdout"]["matched"]}),
     )
+}
+
+// Keep the original estimator and archived report unchanged. This descriptive
+// sensitivity weights each entry session once, irrespective of trade count.
+pub(crate) fn by_session(block: &V) -> V {
+    let mut dates = BTreeMap::<&str, (usize, f64)>::new();
+    for pair in rows(&block["audit"]) {
+        let (Some(day), Some(net), Some(baseline)) = (
+            pair["entry"].as_str(),
+            pair["net"].as_f64(),
+            pair["baseline"].as_f64(),
+        ) else {
+            return V::Null;
+        };
+        let value = dates.entry(day).or_default();
+        value.0 += 1;
+        value.1 += 100. * (net - baseline);
+    }
+    let values: Vec<_> = dates.values().map(|(n, total)| total / *n as f64).collect();
+    let count = values.len();
+    let sum = values.iter().sum::<f64>();
+    let (min, max) = if count > 1 {
+        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (
+            Some((sum - hi) / (count - 1) as f64),
+            Some((sum - lo) / (count - 1) as f64),
+        )
+    } else {
+        (None, None)
+    };
+    json!({"days":count,"matched":rows(&block["audit"]).len(),
+        "excess_pct":if count>0{Some(sum/count as f64)}else{None},
+        "leave_one_out_min_pct":min,"leave_one_out_max_pct":max})
+}
+
+pub(crate) fn matches_settings(v: &V, c: &Config) -> bool {
+    v["symbols"] == json!(c.symbols)
+        && v["min_gain"] == c.min_gain
+        && v["max_gain"] == c.max_gain
+        && v["min_breadth"] == c.min_breadth
+        && v["min_position"] == screen::MIN_POSITION
+}
+
+pub(crate) fn current() -> Result<V> {
+    let path = Path::new("state/validation.json");
+    if !path.try_exists()? && !path.is_symlink() {
+        return Ok(V::Null);
+    }
+    let mut v = read_json(path)?;
+    if !v.is_object() {
+        return Err("实验报告格式错误".into());
+    }
+    if v.get("experiment").is_none() && v["method"] != METHOD {
+        v["verified"] = json!(false);
+        return Ok(v);
+    }
+    let id = v["experiment"].as_str().ok_or("当前报告缺少归档编号")?;
+    if verified(id)? != v {
+        return Err("最新报告与归档重算不一致，不能引用".into());
+    }
+    if v["captured"]
+        .as_str()
+        .and_then(|s| s.parse::<Time>().ok())
+        .is_none_or(|at| at > now())
+    {
+        return Err("实验输入时间异常".into());
+    }
+    v["verified"] = json!(true);
+    v["session_summary"] =
+        json!({"train":by_session(&v["train"]),"holdout":by_session(&v["holdout"])});
+    Ok(v)
+}
+
+fn check_current() -> Result<V> {
+    let v = current()?;
+    if v["verified"] != true {
+        return Err("没有可验证归档的当前报告".into());
+    }
+    Ok(json!({"experiment":v["experiment"],"verified":true,
+        "matches_current_settings":config().ok().map(|c|matches_settings(&v,&c)),
+        "original_build":v["build"],"verifier_build":env!("FINS_BUILD"),
+        "method":v["method"],"asof":v["holdout"]["last"],"session_summary":v["session_summary"]}))
 }
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(2).collect();
     match args.as_slice() {
+        [op] if op == "--check" => {
+            println!("{}", check_current()?);
+            return Ok(());
+        }
         [op, id] if op == "--reproduce" => {
             println!("{}", reproduce(id)?);
             return Ok(());
@@ -290,7 +392,7 @@ pub fn run() -> Result<()> {
         }
         [] => (),
         [v] if v == "--refresh" => (),
-        _ => return Err("validate [--refresh | --list | --reproduce 实验编号]".into()),
+        _ => return Err("validate [--refresh | --list | --check | --reproduce 实验编号]".into()),
     }
     let c = config()?;
     fs::create_dir_all("state")?;
@@ -342,4 +444,17 @@ fn simulation() {
     assert_eq!(w(&d)["unresolved"], 1);
     d["bars"]["S"]["c"][4] = json!(0);
     assert_eq!(w(&d)["no_entry"], 1);
+}
+
+#[test]
+fn day_weighting_and_sensitivity() {
+    let sample = |day: &str, pct: f64| json!({"entry":day,"net":pct/100.,"baseline":0.});
+    let stats = by_session(&json!({"audit":[sample("D1",1.),sample("D1",3.),sample("D2",-4.)]}));
+    assert_eq!(stats["days"], 2);
+    assert_eq!(stats["matched"], 3);
+    assert_eq!(stats["excess_pct"], -1.);
+    assert_eq!(stats["leave_one_out_min_pct"], -4.);
+    assert_eq!(stats["leave_one_out_max_pct"], 2.);
+    assert!(by_session(&json!({"audit":[sample("D1",2.)]}))["leave_one_out_min_pct"].is_null());
+    assert!(by_session(&json!({"audit":[]}))["excess_pct"].is_null());
 }

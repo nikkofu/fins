@@ -25,6 +25,7 @@ fn scope(d: &V, routes: &V, t: Time) -> Result<V> {
         || p["open"] != true
         || rows(&p["plans"]).is_empty()
         || rows(&d["quotes"]["item"]).len() != c.symbols.len()
+        || !d["validation"]["error"].is_null()
         || d["validation"] != validation(&c)
         || routes != &agents::current_routes(c.auto_review)?
     {

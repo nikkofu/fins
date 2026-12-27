@@ -50,6 +50,34 @@ with tempfile.TemporaryDirectory() as folder:
             assert w["first"]<=item["signal"]<item["entry"]<item["exit"]<=w["last"]
     assert {"entry_flat","entry_missing","exit_flat","baseline_incomplete",
             "open_below_or_equal_trigger"}<=set(saved["holdout"]["excluded_reasons"])
+    latest=state/"validation.json"
+    first_raw=latest.read_bytes()
+    checked=json.loads(run("--check",fee="bad"))
+    assert checked["verified"] and checked["matches_current_settings"]
+    assert checked["experiment"]==experiment
+    for part in ("train","holdout"):
+        trades=saved[part]["audit"]
+        dates_with_trades={row["entry"] for row in trades}
+        stats=checked["session_summary"][part]
+        assert len(dates_with_trades)==stats["days"] and stats["matched"]==len(trades)
+        groups=[[100*(r["net"]-r["baseline"]) for r in trades if r["entry"]==d] for d in dates_with_trades]
+        means=[sum(row)/len(row) for row in groups]
+        assert abs(sum(means)/len(means)-stats["excess_pct"])<1e-9
+        other=[(sum(means)-x)/(len(means)-1) for x in means]
+        assert abs(stats["leave_one_out_min_pct"]-min(other))<1e-9
+        assert abs(stats["leave_one_out_max_pct"]-max(other))<1e-9
+    assert latest.read_bytes()==first_raw
+    changed=json.loads(first_raw)
+    changed["holdout"]["excess_pct"]=99
+    latest.write_text(json.dumps(changed))
+    corrupt=latest.read_bytes()
+    run("--check",ok=False)
+    assert latest.read_bytes()==corrupt and archive.read_bytes()==initial
+    latest.write_bytes(first_raw)
+    original=settings.read_text()
+    settings.write_text(original.replace("min_gain=0.5","min_gain=0.6"))
+    assert json.loads(run("--check"))["matches_current_settings"] is False
+    settings.write_text(original)
     second=json.loads(run(fee="30"))
     assert second["experiment"]!=experiment
     assert second["holdout"]["net_pct"]<first["holdout"]["net_pct"]
@@ -61,6 +89,7 @@ with tempfile.TemporaryDirectory() as folder:
     current.unlink()
     latest=state/"validation.json"
     before=latest.read_bytes()
+    assert json.loads(run("--check"))["matches_current_settings"] is None
     assert json.loads(run("--reproduce",experiment,fee="bad"))["verified"] is True
     assert set(run("--list").splitlines())=={experiment,second["experiment"]}
     record["report"]["holdout"]["audit"][0]["net"]=999.

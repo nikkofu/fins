@@ -32,6 +32,7 @@ cargo build --release --locked
 |核对采集与验收覆盖| `./start.sh tui health` |
 |查看指定日期证据| `./start.sh tui history 20261225` |
 |查看最近确认的收盘计划| `./start.sh close` |
+|重算当前留出实验并查看日期敏感度| `./start.sh validate --check` |
 |比较次日轮询记录与历史日线| `./start.sh followup` |
 |查看模拟持仓及成交| `./start.sh tui paper`，只读核对用 `./start.sh paper audit` |
 |诊断服务与客户端版本| `./start.sh doctor` |

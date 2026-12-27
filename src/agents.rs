@@ -967,6 +967,21 @@ mod simulation {
         assert_eq!(next["chief"]["reset"], "自选或筛选阈值已变化");
         assert_eq!(next["items"][7]["status"], "待人工批准");
         assert_eq!(fs::read_to_string(&path).unwrap(), "reject");
+        // A matching threshold cannot make a missing or modified experiment trustworthy.
+        let mut broken = updated.clone();
+        save(
+            "state/validation.json",
+            r#"{"experiment":"20261225-1234567","method":"gap-open-paired-v1"}"#,
+        )
+        .unwrap();
+        broken["validation"] = chief::validation(&changed);
+        assert!(broken["validation"]["error"].is_string());
+        dispatch_at(&local, &broken, &display, &|| true, stamp).unwrap();
+        let blocked = history.borrow().last().unwrap().clone();
+        assert_eq!(blocked["chief"]["approval"], false);
+        assert_eq!(blocked["items"][7]["status"], "待核验证据");
+        assert_eq!(blocked["items"][8]["status"], "待核验证据");
+        fs::remove_file("state/validation.json").unwrap();
         updated["plan"]["rules"] = V::Null;
         dispatch_at(&local, &updated, &display, &|| true, stamp).unwrap();
         let invalid = history.borrow().last().unwrap().clone();

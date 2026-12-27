@@ -30,6 +30,10 @@ impl App {
             TEAL,
             format!("历史验证 · {label}    v 切换区间    Enter 返回"),
         ));
+        if let Some(error) = r["error"].as_str() {
+            p.head.push((RED, error.into()));
+            return p;
+        }
         if !block.is_object() {
             p.head.push((
                 GOLD,
@@ -70,6 +74,19 @@ impl App {
                 val(&block["missing"])
             ),
         ));
+        if r["verified"] == true {
+            let message = match r["matches"].as_bool() {
+                Some(true) => "归档重算一致 · 当前配置匹配",
+                Some(false) => "归档重算一致 · 与当前配置不同，不供本轮引用",
+                None => "归档重算一致 · 无法核对当前配置",
+            };
+            p.head.push((
+                if r["matches"] == true { TEAL } else { GOLD },
+                message.into(),
+            ));
+        } else if self.demo_time.is_none() {
+            p.head.push((GOLD, "旧报告未核对归档，仅供查阅".into()));
+        }
         if block["excluded"].is_null() {
             p.head
                 .push((GOLD, "旧版报告未保存排除明细，仅能核对已配对样本。".into()));
@@ -111,6 +128,25 @@ impl App {
                         ))
                     }
                 }
+            }
+        }
+        if r["verified"] == true || self.demo_time.is_some() {
+            let summary = crate::validation::by_session(block);
+            let pp = |n: &V| n.as_f64().map(|v| format!("{v:+.3}")).unwrap_or("—".into());
+            p.detail.push(format!(
+                "{} 笔分布在 {} 个入场日 · 按日等权差值 {} 个百分点",
+                val(&summary["matched"]),
+                val(&summary["days"]),
+                pp(&summary["excess_pct"])
+            ));
+            if summary["days"].as_u64().unwrap_or_default() > 1 {
+                p.detail.push(format!(
+                    "逐次剔除一个入场日 · 剩余均值 {} 至 {} 个百分点",
+                    pp(&summary["leave_one_out_min_pct"]),
+                    pp(&summary["leave_one_out_max_pct"])
+                ));
+            } else {
+                p.detail.push("不同入场日不足两个，无法逐日剔除".into());
             }
         }
         p.detail.push(format!(

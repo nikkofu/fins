@@ -239,10 +239,15 @@ impl App {
         match self.tab {
             4 => self.reload_flows(),
             5 if self.expanded => {
-                self.experiment = fs::read_to_string("state/validation.json")
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_default()
+                self.experiment = crate::validation::current()
+                    .unwrap_or_else(|_| json!({"error":"报告与归档无法核对，已隐藏结果"}));
+                if self.experiment["verified"] == true {
+                    self.experiment["matches"] = json!(
+                        config()
+                            .ok()
+                            .map(|c| crate::validation::matches_settings(&self.experiment, &c))
+                    );
+                }
             }
             6 => self.reload_windows(),
             7 => {
