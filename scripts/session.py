@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
 import http.client
 import release
 
@@ -69,7 +70,7 @@ def status():
     config=active()
     print(json.dumps(dict(supervisor=supervisor_pid(),feed=service,
           pin=config.get("pin"),window=config.get("window"),
-          sync=config.get("sync"),build=build,writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
+          service_only=config.get("service_only"),sync=config.get("sync"),build=build,writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
           ensure_ascii=False))
 
 
@@ -84,15 +85,36 @@ def sampling(pin=None,window=None,ac=False,sync=False):
     return args,STATE/f"{prefix}.{'published' if sync else 'complete'}"
 
 
-def supervise(pin=None,window=None,ac=False,sync=False):
+def write_session_info(pin,window,ac,sync,service_only):
+    path=STATE/"session-info.json"
+    info=dict(pin=pin,window=window,sync=sync,service_only=service_only,ac_only=ac)
+    # Keep the last named window discoverable across service-only restarts.
+    if not window:
+        try:
+            if path.is_file() and not path.is_symlink() and path.stat().st_size<=65536:
+                previous=json.loads(path.read_text())
+                key="window" if previous.get("window") else "last_window"
+                old=previous.get(key)
+                if isinstance(old,str) and old.isascii() and old.isalnum() and len(old)<=30:
+                    info["last_window"]=old
+        except (OSError,ValueError,TypeError,AttributeError):pass
+    with tempfile.NamedTemporaryFile(dir=STATE,mode="w",delete=False) as out:
+        json.dump(info,out)
+    os.replace(out.name,path)
+
+
+def supervise(pin=None,window=None,ac=False,sync=False,service_only=False):
+    if service_only and (window is not None or ac or sync):
+        raise ValueError("仅服务模式不能启动采样、同步或防睡眠")
     with PID.open("a+") as pid:
         fcntl.flock(pid,fcntl.LOCK_EX|fcntl.LOCK_NB)
         pid.truncate(0)
         print(os.getpid(),file=pid,flush=True)
-        info={"pin":pin,"window":window,"sync":sync}
-        (STATE/"session-info.json").write_text(json.dumps(info))
-        tasks=dict(JOBS)
-        tasks["soak"],completed=sampling(pin,window,ac,sync)
+        write_session_info(pin,window,ac,sync,service_only)
+        tasks={"live":JOBS["live"]}
+        completed=None
+        if not service_only:
+            tasks["soak"],completed=sampling(pin,window,ac,sync)
         running=True
         def stop(*_):
             nonlocal running
@@ -111,7 +133,7 @@ def supervise(pin=None,window=None,ac=False,sync=False):
                         del jobs[name]
                         print(int(time.time()),name,"exit",code,flush=True)
                         retry[name]=time.monotonic()+RESTART_DELAY
-                    if name=="soak" and completed.exists():
+                    if name=="soak" and completed is not None and completed.exists():
                         continue
                     if time.monotonic()<retry.get(name,0) or locked(STATE/LOCKS[name]):
                         continue
@@ -153,24 +175,33 @@ def main():
     parser.add_argument("--pin")
     parser.add_argument("--window")
     parser.add_argument("--ac-only",action="store_true")
+    parser.add_argument("--service-only",action="store_true",help="仅托管行情服务，不运行采样及报告发布")
     parser.add_argument("--sync",action="store_true",help="将采样汇总发布至公开仓库 nikkofu/fins 的 #10 和 #7")
     args=parser.parse_args()
     action=args.action
-    if action in ("stop","status") and (args.sync or args.ac_only or args.pin or args.window is not None):
+    if action in ("stop","status") and (args.service_only or args.sync or args.ac_only or args.pin or args.window is not None):
         parser.error("查看与停止已有会话不接受启动选项")
+    if args.service_only and (args.window is not None or args.sync or args.ac_only):
+        parser.error("--service-only 不与 --window、--sync 或 --ac-only 同用")
     if args.ac_only and not args.window:parser.error("--ac-only 仅用于指定的新窗口")
     if args.window is not None and (args.window.lower()=="soak" or not args.pin or not args.window.isascii() or not args.window.isalnum() or len(args.window)>30):
         parser.error("命名窗口需要 --pin 与简短字母数字 ID，保留名 soak 不可用")
-    if action=="start" and supervisor_pid() and args.pin and (args.pin!=active().get("pin") or args.window!=active().get("window")):
-        raise SystemExit("已有托管会话，不会覆盖运行中的进程")
+    if action=="start" and supervisor_pid():
+        current=active()
+        if ((args.pin and args.pin!=current.get("pin")) or (args.window and args.window!=current.get("window"))
+                or (args.service_only and not current.get("service_only"))
+                or (args.sync and not current.get("sync")) or (args.ac_only and not current.get("ac_only"))):
+            raise SystemExit("已有托管会话，不会覆盖运行中的进程")
+        status()
+        return
     if args.pin and action in ("start","supervise"):
         try:release.check(args.pin)
         except (ValueError,OSError,subprocess.SubprocessError) as e:
             raise SystemExit("无法校验指定构建，请检查已准备的版本和回归文件") from e
-    if action=="start" and not supervisor_pid() and args.pin and (locked(STATE/"writer.lock") or locked(STATE/"soak.lock")):
+    if action=="start" and not supervisor_pid() and (args.pin or args.service_only) and (locked(STATE/"writer.lock") or locked(STATE/"soak.lock")):
         raise SystemExit("已有独立采集或采样进程，未启动固定版本")
     if action=="supervise":
-        supervise(args.pin,args.window,args.ac_only,args.sync)
+        supervise(args.pin,args.window,args.ac_only,args.sync,args.service_only)
     elif action=="start":
         if not supervisor_pid():
             with (STATE/"session.log").open("ab") as out:

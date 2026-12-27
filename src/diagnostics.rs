@@ -231,7 +231,7 @@ pub fn status() -> Result<()> {
     for line in details.iter().take(5) {
         println!("       {line}");
     }
-    if !details.is_empty() {
+    if details.len() > 1 {
         println!("详情   ./start.sh tui health    最终结论以整窗报告为准");
     }
     Ok(())

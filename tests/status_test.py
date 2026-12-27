@@ -44,6 +44,10 @@ class Status(unittest.TestCase):
             self.assertIn("样本时间异常",journal(t-5,t-20))
             (state/"session-info.json").write_text(json.dumps(dict(pin="PRIVATE",window="../outside")))
             self.assertNotIn("outside",inspect())
+            (state/"session-info.json").write_text(json.dumps(dict(service_only=True,last_window="example")))
+            report=inspect()
+            self.assertIn("仅服务",report)
+            self.assertNotIn("实测覆盖",report)
 
 
 if __name__=="__main__":unittest.main()

@@ -90,7 +90,23 @@ class Session(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
             session.main()
 
+    def test_service_only_conflicts_never_start_processes(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(session,"STATE",Path(tmp)), \
+                patch.object(session,"supervisor_pid",return_value=1),patch.object(session,"active",return_value={"window":"old"}), \
+                patch.object(session.subprocess,"Popen") as proc:
+            for extras in ([],["--window","new","--pin",ID],["--ac-only"],["--sync"]):
+                with patch.object(sys,"argv",["session.py","start","--service-only",*extras]), \
+                        contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    session.main()
+            proc.assert_not_called()
+
     def test_real_process_recovery_without_touching_live_user_state(self):
+        self.check_recovery(False)
+
+    def test_service_only_recovery_excludes_sampler(self):
+        self.check_recovery(True)
+
+    def check_recovery(self,service_only):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             state=root/"state"
@@ -117,6 +133,10 @@ session.JOBS={k:[sys.executable,"worker.py",k] for k in ("live","soak")}
 session.RESTART_DELAY=0.1
 session.supervise()
 '''
+            if service_only:
+                setup=setup.replace("session.supervise()","session.supervise(service_only=True)")
+                (state/"session-info.json").write_text(json.dumps(dict(window="original",pin=ID)))
+                (state/"window-original.jsonl").write_text("kept")
             proc=None
             def pids(name):
                 try:return [int(s) for s in (root/name).read_text().splitlines()]
@@ -134,7 +154,11 @@ session.supervise()
                         env={"PATH":"/usr/bin:/bin","PYTHONPATH":str(SCRIPTS),"FUYAO_API_KEY":"fake",
                              "GH_TOKEN":"fake","GITHUB_TOKEN":"fake","TUSHARE_TOKEN":"fake"},
                         stdout=subprocess.DEVNULL)
-                    wait_for(lambda:len(pids("soak"))==1)
+                    if service_only:
+                        wait_for(lambda:session.locked(state/"session.pid"))
+                        self.assertFalse((state/"soak.lock").exists())
+                    else:
+                        wait_for(lambda:len(pids("soak"))==1)
                     self.assertEqual(pids("live"),[])
                 wait_for(lambda:len(pids("live"))==1)
                 self.assertTrue(session.locked(state/"writer.lock"))
@@ -142,8 +166,15 @@ session.supervise()
                 wait_for(lambda:len(pids("live"))==2)
                 self.assertEqual(len(set(pids("live"))),2)
                 self.assertTrue(session.locked(state/"writer.lock"))
-                self.assertEqual(len(pids("soak")),1)
-                self.assertFalse(json.loads((state/"session-info.json").read_text())["sync"])
+                self.assertEqual(len(pids("soak")),0 if service_only else 1)
+                info=json.loads((state/"session-info.json").read_text())
+                self.assertFalse(info["sync"] or info["ac_only"])
+                self.assertEqual(info["service_only"],service_only)
+                if service_only:
+                    self.assertEqual(info["last_window"],"original")
+                    self.assertIsNone(info["window"])
+                    self.assertEqual((state/"window-original.jsonl").read_text(),"kept")
+                    self.assertFalse((state/"soak.lock").exists())
                 proc.terminate()
                 self.assertEqual(proc.wait(timeout=8),0)
                 for name in ("writer.lock","soak.lock","session.pid"):

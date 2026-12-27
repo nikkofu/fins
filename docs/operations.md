@@ -65,6 +65,17 @@ prepare 保存只读本机二进制副本与内容摘要，不复制密钥、行
 
 只有明确选择时才在独立验收命令末尾加入 --ac-only。它使用 macOS 的 caffeinate -s 选项，绑定采样进程且限于本次窗口的剩余时间，仅在外接电源时有效。不启用屏幕唤醒，不修改系统设置，不阻止合盖或主动关机。断电、休眠和网络故障仍需按真实缺口核验。正常运行不需要此参数。
 
+## 日常后台运行
+
+如果只需要持续采集与研究，执行 `python3 scripts/session.py start --service-only`。可用 `./start.sh status` 立即核对运行情况。想固定已验证的服务版本时，按上方步骤准备好副本和同版本检查文件，再执行以下命令。
+
+```bash
+python3 scripts/session.py start --service-only --pin "$(./start.sh version)"
+./start.sh status
+```
+
+此模式保留服务异常退出后的恢复逻辑，不启动长测、Chrome 回归、电源断言或公开报告。不能与 `--window`、`--sync`、`--ac-only` 同用。既有托管会话不会被原地切换。运行中的验收应先核对实际结束点和汇总，待当前模型任务结束、确认无写入后再停旧会话并启动新版本。旧窗口文件不变，最近一次命名窗口在第 7 页单列为历史记录。日常服务可以调用本机已配置的模型，仍受预算限制。
+
 ## 独立后台会话
 
 在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。请先按上文准备对应版本的回归文件。启动器在独立会话中托管 live 和一次采样任务。默认只写本机报告。显式使用 `--sync` 时，结束后向 GitHub #10 和 #7 发布聚合指标。被托管的子进程异常退出后，主管进程等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。

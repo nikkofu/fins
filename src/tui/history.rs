@@ -221,17 +221,23 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
     lines
 }
 
-pub(crate) fn active_window(service: Option<&str>) -> Vec<String> {
-    let Some(info) = provider::read_limited(std::path::Path::new("state/session-info.json"), 65536)
+fn session_info() -> V {
+    provider::read_limited(std::path::Path::new("state/session-info.json"), 65536)
         .ok()
         .and_then(|s| serde_json::from_str::<V>(&s).ok())
-    else {
-        return vec![];
-    };
-    let Some(id) = info["window"]
+        .unwrap_or_default()
+}
+fn window_id(value: &V) -> Option<&str> {
+    value
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-    else {
+        .filter(|v| !v.is_empty() && v.len() <= 30 && v.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+pub(crate) fn active_window(service: Option<&str>) -> Vec<String> {
+    let info = session_info();
+    if info["service_only"] == true {
+        return vec!["最近托管模式 · 仅服务，不启动长测、报告同步或电源断言".into()];
+    }
+    let Some(id) = window_id(&info["window"]) else {
         return vec![];
     };
     let pin = info["pin"]
@@ -259,6 +265,17 @@ impl App {
         self.coverage.clear();
         self.coverage
             .extend(active_window(self.data["build"].as_str()));
+        let info = session_info();
+        if info["window"].is_null()
+            && let Some(previous) = window_id(&info["last_window"])
+        {
+            self.coverage
+                .push("── 历史窗口 · 不计入本次服务运行".into());
+            self.coverage.extend(describe_window(
+                previous,
+                &format!("state/window-{previous}.jsonl"),
+            ));
+        }
         for (name, path) in [
             ("连续性", "state/soak.jsonl"),
             ("版本", "state/release-soak.jsonl"),
