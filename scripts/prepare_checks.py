@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,10 +23,14 @@ def digest(path):
 
 def verified(base, revision):
     try:
+        if (not re.fullmatch("[a-f0-9]{12}",revision)
+                or any(p.is_symlink() for p in (base.parent,base,base/"web",base/"tests"))
+                or any((base/k).is_symlink() or not (base/k).is_file() for k in (*FILES,"checks.json"))):
+            return False
         meta = json.loads((base/"checks.json").read_text())
-        return (meta["commit"].startswith(revision) and not base.is_symlink()
-                and all(not (base/key).is_symlink() and
-                        digest(base/key)==meta["files"][key] for key in FILES))
+        return (bool(re.fullmatch("[a-f0-9]{40}",meta["commit"]))
+                and meta["commit"].startswith(revision)
+                and all(digest(base/key)==meta["files"][key] for key in FILES))
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         return False
 
@@ -42,12 +47,13 @@ def prepare(revision):
     subprocess.run(["git","merge-base","--is-ancestor",full,"HEAD"],check=True,cwd=ROOT)
     short=full[:12]
     parent=ROOT/"state/checks"
+    if parent.is_symlink():raise SystemExit("回归文件目录不能使用符号链接")
     parent.mkdir(exist_ok=True,parents=True)
     dest=parent/short
-    if verified(dest,short):
+    if verified(dest,short) and json.loads((dest/"checks.json").read_text())["commit"]==full:
         print(f"Verified {short}")
         return
-    if dest.exists():
+    if dest.is_symlink() or dest.exists():
         raise SystemExit(f"Review or move aside the unverified directory {dest} first")
     env={k:v for k,v in os.environ.items() if k in {
         "HOME","PATH","CARGO_HOME","RUSTUP_HOME","TMPDIR","LANG","LC_ALL","SDKROOT",

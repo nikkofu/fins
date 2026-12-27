@@ -25,6 +25,22 @@ class Fixture(unittest.TestCase):
             manifest={"commit":build+"1"*28,"files":{k:digest(base/k) for k in FILES}}
             (base/"checks.json").write_text(json.dumps(manifest))
             self.assertEqual(soak.fixture({"build":build}), base.resolve())
+            manifest["commit"]=build
+            (base/"checks.json").write_text(json.dumps(manifest))
+            self.assertIsNone(soak.fixture({"build":build}))
+            manifest["commit"]=build+"1"*28
+            (base/"checks.json").write_text(json.dumps(manifest))
+            (base/"tests").rename(base/"saved-tests")
+            (base/"tests").symlink_to(base/"saved-tests",target_is_directory=True)
+            self.assertIsNone(soak.fixture({"build":build}))
+            (base/"tests").unlink()
+            (base/"saved-tests").rename(base/"tests")
+            (base/"checks.json").rename(base/"metadata")
+            (base/"checks.json").symlink_to(base/"metadata")
+            self.assertIsNone(soak.fixture({"build":build}))
+            (base/"checks.json").unlink()
+            (base/"metadata").rename(base/"checks.json")
+            self.assertEqual(soak.fixture({"build":build}),base.resolve())
             (base/FILES[0]).write_bytes(b"changed")
             self.assertIsNone(soak.fixture({"build":build}))
             (base/FILES[0]).unlink()

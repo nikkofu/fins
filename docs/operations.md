@@ -97,7 +97,7 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 
 ## 版本与连续性复核
 
-`./start.sh version` 输出已编译的源码提交标识。构建时无法识别 Git 提交或编译输入尚未提交时，标为 unverified。用 `python3 scripts/session.py status` 对照运行中的服务版本，编译新版不代表当前进程已更换。
+`./start.sh version` 输出已编译的源码提交标识。构建时无法识别 Git 提交或编译输入尚未提交时，标为 unverified。输入包含 Rust 源码、Cargo 文件、构建脚本、网页、examples 目录、agents.example.toml 和 fins.example.toml。运行时私有配置不参与编译版本判断。提交号用于追溯源码，本身不证明运行配置、外部数据或工具链完全相同。单独执行 `python3 tests/build_test.py` 可在临时仓库核验已暂存、未暂存的改动及关联工作树。用 `python3 scripts/session.py status` 对照运行中的服务版本，编译新版不代表当前进程已更换。
 
 升级旧采样格式时，`python3 scripts/soak.py --report` 保留原连续性窗口。首次探测到已同步、未超期、有版本标识的进程后，另从该点启动 state/release-soak.jsonl。使用 `python3 scripts/soak.py --report --release` 单独核验。两条记录共享后续探测，不叠加时长。若从一开始就是带版本标识的新采样，直接使用原窗口即可。
 
