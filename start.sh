@@ -16,6 +16,11 @@ if [[ ${1:-} == supplement ]]; then
   fi
   exec state/providers/bin/python -I scripts/supplement.py "$@"
 fi
+binary=./target/release/fins
+if [[ ${1:-live} == live && -n ${FINS_SESSION_BUILD:-} ]]; then
+  [[ $FINS_SESSION_BUILD =~ ^[0-9a-f]{12}$ ]] || exit 2
+  binary="./state/releases/$FINS_SESSION_BUILD/fins"
+fi
 if [[ -z ${FUYAO_API_KEY:-} && -f .env ]]; then
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ $line == FUYAO_API_KEY=* ]]; then
@@ -33,4 +38,4 @@ if [[ -z ${FUYAO_API_KEY:-} && ( ${1:-run} =~ ^(once|run|history|live|breadth)$ 
 fi
 export FUYAO_API_KEY
 if [[ $# -eq 0 ]]; then set -- live; fi
-exec ./target/release/fins "$@"
+exec "$binary" "$@"

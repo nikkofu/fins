@@ -266,3 +266,24 @@ python3 tests/levels_import.py state/levels.csv
 ### 休市、缓存与复盘
 
 `./start.sh close` 查看最近确认的收盘证据，传入 YYYYMMDD 可查指定日期。新版本确认收盘后写入 state/YYYYMMDD-close.json，降级轮次只更新当时的快照，不会覆盖确认过的计划。老版本使用当日日志中最后一条确认记录，原配置缺失时不补造依据。休市、日历未确认或逐股数据异常时，自动研究暂停价格任务和相关模型调用。资讯与热榜仅在已启用且有 24 小时内时间依据时才可调用，仍受调用预算约束。
+
+### 固定服务版本和重新验收
+
+在可信、已提交的工作树中执行。启动前先检查 `python3 scripts/session.py status`，若已有会话请先核对运行状态。已存在的服务不会自动升级。
+
+```bash
+cargo build --release --locked
+build_id="$(./start.sh version)"
+python3 scripts/prepare_checks.py "$build_id"
+python3 scripts/release.py prepare
+python3 scripts/release.py check "$build_id"
+python3 scripts/session.py start --pin "$build_id" --window sample01
+python3 scripts/session.py status
+python3 scripts/soak.py --report --window sample01
+```
+
+prepare 保存只读本机二进制副本与内容摘要，不复制密钥、行情或研究配置。--pin 绑定服务二进制和回归文件，启动器仍使用当前工作目录的配置、脚本和账本。变更配置可能影响可比性。子进程重启时复核二进制，若文件不匹配将停止该次启动并记录错误。需回退时先明确停止原会话，使用已有的旧版本 ID 再启动。不要覆盖已有的 24 小时进度。
+
+--window 后跟 1 至 30 个字母或数字。新名字使用 state/window-名字.jsonl，原名字断点续采，已结束的名字不重跑。每次采样核对版本、服务与供电状态，每小时执行同一版本的独立测试。采样器仍只向项目指定的 Issues 发布聚合统计。若只需要本机采样，使用已启动的同版本服务与 `python3 scripts/soak.py --window sample01 --expect "$build_id"`，不要同时再启用托管采样。
+
+只有明确选择时才在独立验收命令末尾加入 --ac-only。它使用 macOS 的 caffeinate -s 选项，绑定采样进程且限于本次窗口的剩余时间，仅在外接电源时有效。不启用屏幕唤醒，不修改系统设置，不阻止合盖或主动关机。断电、休眠和网络故障仍需按真实缺口核验。正常运行不需要此参数。

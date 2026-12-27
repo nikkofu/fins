@@ -1,7 +1,11 @@
 """24-hour local sampler. No provider calls. Optional aggregate Issue #10 report."""
 from prepare_checks import verified
 from coverage_report import report, points, DAY, valid_build, isolated_start
+import argparse
 import fcntl
+import math
+import contextlib
+import signal
 import json
 import os
 from pathlib import Path
@@ -176,17 +180,108 @@ def sample(*, recovery=False):
         time.sleep(max(1,min(62,wait)))
 
 
-if __name__=="__main__":
-    if "--report" in sys.argv:
-        recovery="--recovery" in sys.argv
-        print(json.dumps(report(release_log if "--release" in sys.argv or recovery else log,
-                                recovery=recovery),indent=2))
-        sys.exit()
+def power_source():
+    try:
+        info=subprocess.check_output(["/usr/bin/pmset","-g","batt"],timeout=4,text=True)
+        return "ac" if "'AC Power'" in info else "battery" if "'Battery Power'" in info else None
+    except (OSError,subprocess.SubprocessError):
+        return None
+
+
+@contextlib.contextmanager
+def ac_assertion(enabled,until):
+    """Only -s has an OS-enforced AC constraint. Never request display wake."""
+    seconds=math.ceil(until-time.time())
+    guard=None
+    if enabled and seconds>0:
+        guard=subprocess.Popen(["/usr/bin/caffeinate","-s","-w",str(os.getpid()),"-t",str(seconds)],
+                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+    try:
+        yield guard
+    finally:
+        if guard is not None:
+            if guard.poll() is None:guard.terminate()
+            guard.wait(timeout=5)
+
+
+def named_window(path,expected,ac):
+    if not valid_build(expected) or not verified(root/"checks"/expected,expected):
+        raise ValueError("缺少指定构建回归文件")
+    existing,bad=points(path)
+    if bad or (existing and existing[0].get("expected")!=expected):
+        raise ValueError("窗口已绑定其他版本或记录损坏")
+    if existing and existing[-1]["at"]>=existing[0]["at"]+DAY:return
+    if not existing:
+        for _ in range(60):
+            current=probe()
+            if can_start(current) and current.get("build")==expected:break
+            time.sleep(2)
+        else:raise RuntimeError("等待指定版本就绪超时")
+    start=existing[0]["at"] if existing else time.time()
+    deadline=start+DAY
+    with ac_assertion(ac,deadline) as guard:
+        while True:
+            now=time.time()
+            point=dict(at=now,expected=expected,**probe())
+            point["power"]=power_source()
+            point["ac_guard"]=guard is not None and guard.poll() is None
+            slot=int((now-start)//3600)
+            tests=[item for item in existing if (item["at"]-start)//3600==slot and "mock_ok" in item]
+            if slot<24 and (not tests or (len(tests)==1 and
+                    not (tests[0]["mock_ok"] and tests[0]["browser_ok"]) and now-tests[0]["at"]>=120)):
+                base=fixture({"build":expected})
+                point.update(browser_ok=False,mock_ok=False)
+                if base:
+                    point["check_build"]=expected
+                    try:point.update(benchmark(base))
+                    except (OSError,subprocess.SubprocessError):pass
+                    point["mock_ok"]=mock_cli(base)
+            record(path,point)
+            existing.append(point)
+            if now>=deadline:break
+            tick=max(1,int((now-start)//60)+1)
+            wait=min(deadline,start+tick*60+2)-time.time()
+            time.sleep(max(.1,min(62,wait)))
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    for key in ("report","sync","release","recovery","ac-only"):
+        parser.add_argument("--"+key,action="store_true")
+    parser.add_argument("--window")
+    parser.add_argument("--expect")
+    args=parser.parse_args()
+    if args.window is not None:
+        if not args.window.isascii() or not args.window.isalnum() or len(args.window)>30:
+            parser.error("窗口 ID 必须为 1 至 30 位字母数字")
+        path=root/f"window-{args.window}.jsonl"
+        if args.report:
+            print(json.dumps(report(path),indent=2))
+            return
+        if not valid_build(args.expect) or len(args.expect)!=12:
+            parser.error("--window 需要显式 --expect 12 位提交号")
+        def terminate(*_):
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM,terminate)
+        with (root/"soak.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            named_window(path,args.expect,args.ac_only)
+            finish(path,"独立固定版本复测",args.sync)
+            (root/f"{args.window}.sent").touch()
+        return
+    if args.ac_only or args.expect:parser.error("请指定独立补测窗口")
+    if args.report:
+        print(json.dumps(report(release_log if args.release or args.recovery else log,
+                                recovery=args.recovery),indent=2))
+        return
     with (root/"soak.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        windows=sample(recovery="--recovery" in sys.argv or (root/"recovery-window").exists())
+        windows=sample(recovery=args.recovery or (root/"recovery-window").exists())
         for path,rows in windows.items():
             if rows:
-                finish(path,"稳定版本" if path==release_log else "连续性窗口","--sync" in sys.argv)
-        if "--sync" in sys.argv:
-            (root/"soak.sent").touch()
+                finish(path,"稳定版本" if path==release_log else "连续性窗口",args.sync)
+        if args.sync:(root/"soak.sent").touch()
+
+
+if __name__=="__main__":
+    main()

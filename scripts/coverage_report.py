@@ -145,7 +145,14 @@ def report(log, *, recovery=False):
         cli_peak_kib=max(values("cli_peak_kib"),default=None),malformed=bad)
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
-    if recovery:
+    expected_build=samples[0].get("expected")
+    if valid_build(expected_build):
+        stats["ac_samples"]=sum(p.get("power")=="ac" for p in samples)
+        stats["battery_samples"]=sum(p.get("power")=="battery" for p in samples)
+        stats["guard_samples"]=sum(p.get("ac_guard") is True for p in samples)
+        if any(p.get("expected")!=expected_build or p.get("build")!=expected_build for p in samples):
+            issues.append("unexpected_version")
+    if recovery or valid_build(expected_build):
         stats["unpinned_tests"]=sum(("mock_ok" in p or "browser_ok" in p)
                             and p.get("check_build")!=samples[0]["build"] for p in samples)
         if stats["unpinned_tests"] or any(p.get("build")!=samples[0]["build"] for p in samples):
