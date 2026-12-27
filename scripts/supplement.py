@@ -171,11 +171,111 @@ def level_file(series,day):
     return count,out.getvalue()
 
 
+def index_bars(bars,*,allow_zero=False):
+    """Compare Shanghai session dates, not the provider's time of day."""
+    indexed={}
+    previous=None
+    for row in bars:
+        if (not isinstance(row,(list,tuple)) or len(row)!=6 or
+                not all(type(n) in (int,float) and math.isfinite(n) for n in row)):
+            raise ValueError("invalid bar")
+        ms,o,h,l,c,volume=row
+        if not (0<ms<1e14 and int(ms)==ms and 0<l<=min(o,c)<=max(o,c)<=h
+                and (volume>=0 if allow_zero else volume>0)):
+            raise ValueError("invalid bar")
+        day=dt.datetime.fromtimestamp(ms/1000,SH).date()
+        if previous and previous>=day:
+            raise ValueError("ambiguous date")
+        indexed[day]=row
+        previous=day
+    return indexed
+
+
 def compare(bars,primary):
-    reference={b[0]:b[4] for b in primary}
-    diff=[abs(b[4]-reference[b[0]]) for b in bars if b[0] in reference]
-    return dict(overlap=len(diff),mismatches=sum(d>.010001 for d in diff),
-                last_day=str(dt.datetime.fromtimestamp(bars[-1][0]/1000,SH).date()))
+    reference=index_bars(primary,allow_zero=True)
+    candidate=index_bars(bars)
+    shared=reference.keys() & candidate.keys()
+    def conflict(day):
+        return any(abs(reference[day][i]-candidate[day][i])>.010001 for i in (1,2,3,4))
+    return dict(overlap=len(shared),mismatches=sum(conflict(day) for day in shared),
+                last_day=str(max(candidate)))
+
+
+def daily_cache(path):
+    if not path.exists():return {}
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>4_194_304:
+        raise ValueError("invalid daily cache")
+    store=json.loads(path.read_text())
+    if not isinstance(store,dict) or not isinstance(store.get("data"),dict):
+        raise ValueError("invalid daily cache")
+    return store
+
+
+def daily_candidate(row,checked,exclusive_end,primary):
+    if not isinstance(row,dict) or row.get("source") not in ("tencent","baostock"):
+        raise ValueError("unavailable")
+    stamp=dt.datetime.fromisoformat(row["checked"])
+    if stamp.tzinfo is None or stamp>checked:raise ValueError("invalid cache time")
+    bars=row["bars"]
+    metrics=compare(bars,primary)
+    final=dt.date.fromisoformat(metrics["last_day"])
+    if (final>=exclusive_end or (checked.date()-final).days>10 or metrics["mismatches"]
+            or final>stamp.astimezone(SH).date()
+            or (final==stamp.astimezone(SH).date() and stamp.astimezone(SH).hour<15)):
+        raise ValueError("stale_or_conflict")
+    return dict(source=row["source"],bars=bars,checked=row["checked"],**metrics)
+
+
+def fetch_daily(symbols,checked,exclusive_end,primary,meta):
+    path=STATE/"supplement-daily.json"
+    try:
+        prior=daily_cache(path)
+    except (OSError,ValueError):
+        meta["errors"].append(["daily","invalid_cache"])
+        return
+    output={}
+    attempts={}
+    for symbol in symbols:
+        reference=primary.get(symbol,[])
+        previous=prior.get("data",{}).get(symbol)
+        old=None
+        errors=[]
+        if previous is not None:
+            try:
+                if not isinstance(previous,dict):raise ValueError("invalid cache")
+                previous.setdefault("checked",prior.get("checked"))
+                old=daily_candidate(previous,checked,exclusive_end,reference)
+            except (ValueError,KeyError,TypeError,OverflowError,OSError):
+                errors.append("invalid_cache")
+        best=old
+        for source in ("tencent","baostock"):
+            response=request(source,symbol,exclusive_end)
+            if not isinstance(response,list) or not response:
+                reason=response.get("error","empty") if isinstance(response,dict) else "empty"
+            else:
+                try:
+                    candidate=daily_candidate(dict(source=source,bars=response,checked=meta["checked"]),
+                                              checked,exclusive_end,reference)
+                    if old and (candidate["last_day"]<old["last_day"] or
+                        (candidate["last_day"]==old["last_day"] and len(response)<len(old["bars"]))):
+                        reason="kept_better_cache"
+                    else:
+                        best=candidate
+                        break
+                except (KeyError,ValueError,TypeError,OverflowError,OSError):
+                    reason="stale_or_conflict"
+            errors.append(reason)
+            meta["errors"].append([symbol,source,reason])
+        attempts[symbol]={"checked":meta["checked"],"retained":best is not None and best is old,
+                          "issues":errors}
+        if best is not None:
+            output[symbol]=best
+            meta["days"][symbol]={k:v for k,v in best.items() if k!="bars"}
+            meta["days"][symbol]["retained"]=best is old
+        time.sleep(1)
+    if output:
+        atomic(path,json.dumps(dict(checked=meta["checked"],data=output),allow_nan=False))
+    atomic(STATE/"supplement-daily-status.json",json.dumps(attempts))
 
 
 def read_flows(symbols):
@@ -343,24 +443,7 @@ def refresh(mode,symbols):
     meta={"checked":checked.isoformat(),"days":{},"errors":[],"close_verified":closed,
           "latest_allowed":str(exclusive_end-dt.timedelta(days=1))}
     if mode in ("daily","all"):
-        output={}
-        for symbol in symbols:
-            for source in ("tencent","baostock"):
-                response=request(source,symbol,exclusive_end)
-                if not isinstance(response,list) or not response:
-                    meta["errors"].append([symbol,source,response.get("error","empty") if isinstance(response,dict) else "empty"])
-                    continue
-                check=compare(response,primary.get(symbol,[]))
-                age=(checked.date()-dt.date.fromisoformat(check["last_day"])).days
-                if age>10 or check["mismatches"]:
-                    meta["errors"].append([symbol,source,"stale_or_conflict"])
-                    continue
-                output[symbol]=dict(source=source,bars=response,**check)
-                meta["days"][symbol]=dict(source=source,**check)
-                break
-            time.sleep(1)
-        if output:
-            atomic(STATE/"supplement-daily.json",json.dumps(dict(checked=meta["checked"],data=output)))
+        fetch_daily(symbols,checked,exclusive_end,primary,meta)
     if mode in ("flow","fill","all"):
         fetch_flow(mode,symbols,exclusive_end,meta)
         status={"checked":meta["checked"],"latest_allowed":meta["latest_allowed"],

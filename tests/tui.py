@@ -24,6 +24,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
     (state/f"{day}-agents.json").write_text(json.dumps(fixture))
     (state/f"{day}.jsonl").write_text(json.dumps({"time":"2026-12-25T15:11:00+08:00","plan":{"day":day,"phase":"盘后","confirmed":True,"plans":[],"next":"20991231"}})+"\n")
+    clock=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    main=int((clock-datetime.timedelta(days=2)).timestamp()*1000)
+    later=main+86400000
+    symbol="601398.SH"
+    original=[main,10,12,9,11,100]
+    sample=dict(captured=clock.isoformat(),plan=dict(day=day,confirmed=False,plans=[]),
+                inputs=dict(quotes=dict(item=[dict(thscode=symbol,last_price=11,asof=later)])))
+    (state/f"{day}.json").write_text(json.dumps(sample))
+    (state/"history.json").write_text(json.dumps({symbol:[original]}))
+    backup=dict(source="tencent",bars=[original,[later,10,12,9,11,120]],mismatches=0,
+                checked=(clock-datetime.timedelta(minutes=15)).isoformat())
+    (state/"supplement-daily.json").write_text(json.dumps(dict(data={symbol:backup})))
+    (state/"supplement-daily-status.json").write_text(json.dumps({symbol:dict(checked=clock.isoformat(),retained=True)}))
     (state/"session-info.json").write_text(json.dumps({"window":"test","pin":"123456789012"}))
     (state/"window-test.jsonl").write_text(json.dumps({"online":True,"at":time.time()})+"\n")
     (state/"validation.json").write_text(json.dumps(dict(train=dict(audit=[]),holdout=dict(excluded=[dict(signal="20250101",symbol="X",reason="entry_missing")]))))
@@ -60,6 +73,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(None,"AI 用量")
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行","档案","模拟"],1):
             check(str(k).encode()," /   "+title)
+        check(b"1","刷新未改善，保留原序列")
+        check(b"\r","腾讯 · 备用日线")
+        check(b"\r","开高低收核对 1 日")
         check(b"6","策略")
         check(b"\r","买入日行情缺失")
         check(b"v","训练段")

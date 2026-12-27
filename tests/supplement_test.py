@@ -18,6 +18,57 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(s.compare(r,r)["mismatches"],0)
         self.assertEqual(s.compare(r,[[r[0][0],1,2,1,1,100]])["mismatches"],1)
         with self.assertRaises(ValueError):s.validate_bars([row,row],now)
+    def test_same_day_different_time_and_changed_high_low(self):
+        day=int(dt.datetime(2026,1,1,0,tzinfo=s.SH).timestamp()*1000)
+        a=[day,2,4,1,3,20]
+        b=[day+3600000,2,4,1,3.01,20]
+        self.assertEqual(s.compare([a],[b])["overlap"],1)
+        self.assertEqual(s.compare([a],[b])["mismatches"],0)
+        for index in range(1,5):
+            altered=list(b)
+            altered[index]+=0.09
+            self.assertEqual(s.compare([a],[altered])["mismatches"],1)
+        with self.assertRaises(ValueError):s.compare([a,b],[])
+
+    def test_symbol_specific_cache_survives_older_and_partial_replies(self):
+        t=dt.datetime(2026,1,10,10,0,tzinfo=s.SH)
+        def bar(lag):
+            return [int((t-dt.timedelta(days=lag)).timestamp()*1000),1,2,1,2,50]
+        fail={"error":"timeout"}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(s,"STATE",Path(tmp)),patch.object(s.time,"sleep"):
+            path=Path(tmp)/"supplement-daily.json"
+            def fetch(at,values):
+                meta=dict(checked=at.isoformat(),days={},errors=[])
+                with patch.object(s,"request",side_effect=values):
+                    s.fetch_daily(["A","B"],at,at.date(),{},meta)
+                return json.loads(path.read_text()),meta
+            initial,_=fetch(t,[[bar(3),bar(2)],[bar(2)]])
+            before=initial["data"]
+            next_time=t+dt.timedelta(minutes=10)
+            second,report=fetch(next_time,[[bar(4)],[bar(2)],fail,fail])
+            self.assertEqual(second["data"],before)
+            self.assertTrue(all(report["days"][k]["retained"] for k in before))
+            latest,report=fetch(next_time,[[bar(3),bar(2),bar(1)],fail,fail])
+            self.assertEqual(latest["data"]["A"]["checked"],next_time.isoformat())
+            self.assertEqual(latest["data"]["B"]["checked"],t.isoformat())
+            self.assertEqual(latest["data"]["B"],before["B"])
+            self.assertTrue(report["days"]["B"]["retained"])
+            self.assertFalse(report["days"]["A"]["retained"])
+            contents=path.read_bytes()
+            with patch.object(s,"request",side_effect=[fail]*4):
+                meta=dict(checked=next_time.isoformat(),days={},errors=[])
+                s.fetch_daily(["A","B"],next_time,next_time.date(),{"A":[[bar(2)[0],1,4,1,2,50]]},meta)
+                self.assertNotIn("A",meta["days"])
+                self.assertEqual(meta["days"]["B"]["checked"],t.isoformat())
+            self.assertNotEqual(contents,path.read_bytes())
+            path.write_text("corrupted")
+            with patch.object(s,"request") as mock:
+                meta=dict(checked=t.isoformat(),days={},errors=[])
+                s.fetch_daily(["A","B"],t,t.date(),{},meta)
+                self.assertEqual(meta["errors"],[["daily","invalid_cache"]])
+                mock.assert_not_called()
+                self.assertEqual(path.read_text(),"corrupted")
+
     def test_one_date(self):
         day,csv=s.merge_flow({"a":{"2026-12-24":0},"b":{"2026-12-23":2}})
         self.assertEqual(day,"2026-12-24")

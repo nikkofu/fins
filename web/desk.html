@@ -228,8 +228,13 @@ const list=Q.map((q,i)=>{
  const lag=Date.parse(D.captured)-q.asof;
  const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
  const source=D.dailySources?.[q.thscode];
- const verify=source?.overlap?' · 核对 '+source.overlap+' 日（'+time(Date.parse(source.checked)).slice(5,10)+'）':'';
- txt('#explain',stamp+'　'+(source?.label||'扶摇')+verify+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
+ const at=Date.parse(source?.checked), tried=Date.parse(source?.attempt);
+ const verify=source?.provider?' · 备用 '+source.provider+' · '+
+    (source.overlap?'开高低收核对 '+source.overlap+' 日':'无有效重叠核对')+
+    (Number.isFinite(at)?' · 核验于 '+time(at):'')+' · '+source.reason:
+    source?.overlap?' · 核对 '+source.overlap+' 日':'';
+ const refresh=source?.refresh?' · '+source.refresh+(Number.isFinite(tried)?' · 尝试于 '+time(tried):''):'';
+ txt('#explain',stamp+'　'+(source?.label||'扶摇')+verify+refresh+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
  const flowBox=$('#flows');flowBox.replaceChildren();
  for(const f of D.flows||[]){
  add(flowBox,'hr','');

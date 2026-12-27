@@ -60,6 +60,11 @@ function listTest(){
  assert($('#flows').textContent.includes('9.00')&&$('#flows').textContent.includes('—'));
  document.querySelectorAll('#watch button')[1].click();
  assert(!$('#flows').textContent.includes('9.00'));
+ const routing={provider:'腾讯',label:'扶摇',overlap:3,reason:'主源日期未落后',checked:'2026-06-11T16:33:00+08:00',
+    attempt:'2026-06-12T10:05:00+08:00',refresh:'刷新未改善，保留原序列'};
+ update({...initial,dailySources:{X:routing,Y:routing}});
+ const provenance=$('#explain').textContent;
+ assert(['开高低收核对 3 日','主源日期未落后','保留原序列','06-11 16:33','06-12 10:05'].every(s=>provenance.includes(s)));
  document.title='FINS_PASS';
 }
 """

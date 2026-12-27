@@ -146,6 +146,24 @@ impl App {
                                 asof
                             ));
                         }
+                        let route = &d["dailySources"][&s];
+                        if let Some(provider) = route["provider"].as_str() {
+                            let evidence = if route["overlap"].as_u64().unwrap_or(0) > 0 {
+                                format!("开高低收核对 {} 日", val(&route["overlap"]))
+                            } else {
+                                "无有效重叠核对".to_owned()
+                            };
+                            p.detail.push(format!(
+                                "备用 {provider} · {evidence} · {}",
+                                val(&route["reason"])
+                            ));
+                            p.detail
+                                .push(format!("备用序列核验时间 {}", val(&route["checked"])));
+                        }
+                        if let Some(reason) = route["refresh"].as_str() {
+                            p.detail
+                                .push(format!("{reason} · 最近尝试 {}", val(&route["attempt"])));
+                        }
                         p.detail.extend(rows(&d["notes"][&s]).iter().map(val));
                     }
                 }

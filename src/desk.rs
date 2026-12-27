@@ -111,90 +111,185 @@ fn last_date(series: &V) -> Option<Time> {
     stamp(&json!(ms as i64))
 }
 
-// Route entire unadjusted series, never splice prices from different providers.
-pub fn supplement(data: &mut V, c: &Config) {
-    let extra: V = fs::read_to_string("state/supplement-daily.json")
+// Route entire unadjusted series. A backup must agree with the current
+// primary history, even when the latter changed after the original check.
+fn local_json(path: &str) -> V {
+    provider::read_limited(std::path::Path::new(path), 4_194_304)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    for s in &c.symbols {
-        let alt = &extra["data"][s];
-        let primary = &data["bars"][s];
-        let mut source = if last_date(primary).is_some() {
-            "扶摇"
-        } else {
-            "日线缺失"
-        }
-        .to_string();
-        let now = now();
-        let verified = data["plan"]["confirmed"] == true
-            && data["plan"]["day"] == date(now)
-            && extra["checked"]
-                .as_str()
-                .and_then(|x| x.parse::<Time>().ok())
-                .is_some_and(|x| {
-                    let local = x.with_timezone(now.offset());
-                    date(local) == date(now) && local.hour() >= 15 && local <= now
-                });
-        if use_backup(primary, alt, now, verified) {
-            data["bars"][s] = alt["bars"].clone();
-            source = format!(
-                "{} · 备用日线",
-                if alt["source"] == "tencent" {
-                    "腾讯"
-                } else {
-                    "BaoStock"
-                }
-            );
-        }
-        data["dailySources"][s] =
-            json!({"label":source,"overlap":alt["overlap"],"checked":extra["checked"]});
-    }
-}
-fn use_backup(primary: &V, alt: &V, t: Time, verified: bool) -> bool {
-    let Some(end) = last_date(&alt["bars"]) else {
-        return false;
-    };
-    if !matches!(alt["source"].as_str(), Some("tencent" | "baostock"))
-        || alt["mismatches"] != 0
-        || end.date_naive() > t.date_naive()
-        || (end.date_naive() == t.date_naive() && (!verified || t.hour() < 15))
-        || end < t - Duration::days(11)
-        || last_date(primary).is_some_and(|d| d >= end)
-    {
-        return false;
-    }
-    let mut previous = 0.;
-    for row in rows(&alt["bars"]) {
-        let Ok([ts, o, h, l, p, v]) = serde_json::from_value::<[f64; 6]>(row.clone()) else {
-            return false;
-        };
-        if ts <= previous || l <= 0. || o.min(p) < l || o.max(p) > h || v <= 0. {
-            return false;
-        }
-        previous = ts;
-    }
-    true
-}
-#[test]
-fn routes() {
-    let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
-    let mut alt = json!({"source":"tencent","mismatches":0,"bars":[[(t-Duration::days(1)).timestamp_millis(),1,3,1,2,10]]});
-    assert!(use_backup(&V::Null, &alt, t, false));
-    assert!(!use_backup(&alt["bars"], &alt, t, false));
-    assert!(!use_backup(&V::Null, &alt, t + Duration::days(12), false));
-    alt["mismatches"] = json!(1);
-    assert!(!use_backup(&V::Null, &alt, t, false));
+        .unwrap_or_default()
 }
 
-#[test]
-fn backup_requires_evidence_for_current_date() {
-    let t: Time = "2026-12-25T15:05:00+08:00".parse().unwrap();
-    let mut alt =
-        json!({"source":"tencent","mismatches":0,"bars":[[t.timestamp_millis(),1,3,1,2,10]]});
-    assert!(use_backup(&V::Null, &alt, t, true));
-    assert!(!use_backup(&V::Null, &alt, t, false));
-    assert!(!use_backup(&V::Null, &alt, t - Duration::minutes(10), true));
-    alt["bars"][0][0] = json!((t + Duration::days(1)).timestamp_millis());
-    assert!(!use_backup(&V::Null, &alt, t, true));
+pub fn supplement(data: &mut V, c: &Config) {
+    let extra = local_json("state/supplement-daily.json");
+    let attempts = local_json("state/supplement-daily-status.json");
+    let t = now();
+    let confirmed = data["plan"]["confirmed"] == true && data["plan"]["day"] == date(t);
+    for s in &c.symbols {
+        let alt = &extra["data"][s];
+        let checked = alt.get("checked").unwrap_or(&extra["checked"]);
+        let current = checked
+            .as_str()
+            .and_then(|x| x.parse::<Time>().ok())
+            .map(|x| x.with_timezone(t.offset()));
+        let primary = &data["bars"][s];
+        let candidate = match alt["source"].as_str() {
+            Some("tencent") => Some("腾讯"),
+            Some("baostock") => Some("BaoStock"),
+            _ => None,
+        };
+        let (routed, overlap, reason) = route(primary, alt, t, confirmed, current);
+        let label = if routed {
+            data["bars"][s] = alt["bars"].clone();
+            format!("{} · 备用日线", candidate.unwrap_or("未知"))
+        } else if last_date(primary).is_some() {
+            "扶摇".into()
+        } else {
+            "日线缺失".into()
+        };
+        let attempt = &attempts[s];
+        let refresh = if attempt["retained"] == true {
+            Some("刷新未改善，保留原序列")
+        } else if !rows(&attempt["issues"]).is_empty() {
+            Some(if candidate.is_some() {
+                "部分来源异常"
+            } else {
+                "备用日线不可用"
+            })
+        } else {
+            None
+        };
+        data["dailySources"][s] = json!({"label":label,"provider":candidate,"routed":routed,
+            "overlap":overlap,"reason":reason,"checked":current.map(|t|t.to_rfc3339()),
+            "attempt":attempt["checked"],"refresh":refresh});
+    }
+}
+
+type Series = std::collections::BTreeMap<chrono::NaiveDate, [f64; 4]>;
+fn index(series: &V, backup: bool) -> Option<Series> {
+    let mut out = Series::new();
+    for row in rows(series) {
+        let [ts, o, h, l, c, v] = serde_json::from_value::<[f64; 6]>(row.clone()).ok()?;
+        let day = stamp(&json!(ts as i64))?.date_naive();
+        if !(1.0..1e14).contains(&ts)
+            || ts.fract() != 0.
+            || l <= 0.
+            || o.min(c) < l
+            || o.max(c) > h
+            || v < 0.
+            || (backup && v == 0.)
+            || out.last_key_value().is_some_and(|(d, _)| *d >= day)
+        {
+            return None;
+        }
+        out.insert(day, [o, h, l, c]);
+    }
+    Some(out)
+}
+
+fn route(
+    primary: &V,
+    alt: &V,
+    t: Time,
+    confirmed: bool,
+    checked: Option<Time>,
+) -> (bool, usize, &'static str) {
+    let Some(end) = last_date(&alt["bars"]).map(|x| x.date_naive()) else {
+        return (false, 0, "无备用日线");
+    };
+    if !matches!(alt["source"].as_str(), Some("tencent" | "baostock")) || alt["mismatches"] != 0 {
+        return (false, 0, "来源或价格核验异常");
+    }
+    let Some(at) = checked.filter(|v| *v <= t && end <= v.date_naive()) else {
+        return (false, 0, "备用核验时间无效");
+    };
+    if (t.date_naive() - end).num_days() > 10 {
+        return (false, 0, "备用日线已过期");
+    }
+    if (end == t.date_naive() && (!confirmed || t.hour() < 15))
+        || (end == at.date_naive() && at.hour() < 15)
+    {
+        return (false, 0, "收盘证据未确认");
+    }
+    let (Some(reference), Some(candidate)) = (index(primary, false), index(&alt["bars"], true))
+    else {
+        return (false, 0, "日期或日线字段异常");
+    };
+    let mut overlap = 0;
+    for (day, bar) in &candidate {
+        if let Some(original) = reference.get(day) {
+            if bar
+                .iter()
+                .zip(original)
+                .any(|(a, b)| (a - b).abs() > 0.010001)
+            {
+                return (false, 0, "开高低收与主源冲突");
+            }
+            overlap += 1;
+        }
+    }
+    if reference.last_key_value().is_some_and(|(d, _)| *d >= end) {
+        return (false, overlap, "主源日期未落后");
+    }
+    (
+        true,
+        overlap,
+        if reference.is_empty() {
+            "主源日线缺失"
+        } else {
+            "主源日期落后"
+        },
+    )
+}
+
+#[cfg(test)]
+mod routing {
+    use super::*;
+    #[test]
+    fn routes() {
+        let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
+        let mut alt = json!({"source":"tencent","mismatches":0,"bars":[[(t-Duration::days(1)).timestamp_millis(),1,3,1,2,10]]});
+        assert!(route(&V::Null, &alt, t, false, Some(t)).0);
+        assert_eq!(
+            route(&alt["bars"], &alt, t, false, Some(t)),
+            (false, 1, "主源日期未落后")
+        );
+        assert!(!route(&V::Null, &alt, t + Duration::days(10), false, Some(t)).0);
+        alt["mismatches"] = json!(1);
+        assert!(!route(&V::Null, &alt, t, false, Some(t)).0);
+    }
+
+    #[test]
+    fn backup_requires_evidence_for_current_date() {
+        let t: Time = "2026-12-25T15:05:00+08:00".parse().unwrap();
+        let mut alt =
+            json!({"source":"tencent","mismatches":0,"bars":[[t.timestamp_millis(),1,3,1,2,10]]});
+        assert!(route(&V::Null, &alt, t, true, Some(t)).0);
+        assert!(!route(&V::Null, &alt, t, false, Some(t)).0);
+        assert!(!route(&V::Null, &alt, t, true, None).0);
+        for offset in [-10, 10] {
+            assert!(!route(&V::Null, &alt, t, true, Some(t + Duration::minutes(offset))).0);
+        }
+        alt["bars"][0][0] = json!((t + Duration::days(1)).timestamp_millis());
+        assert!(!route(&V::Null, &alt, t, true, Some(t)).0);
+    }
+
+    #[test]
+    fn rechecks_ohlc_by_shanghai_day_against_current_primary() {
+        let t: Time = "2026-12-25T15:05:00+08:00".parse().unwrap();
+        let a = (t - Duration::days(1)).timestamp_millis();
+        let mut alt = json!({"source":"baostock","mismatches":0,"bars":[[a,2,4,1,3,10],[t.timestamp_millis(),2,4,1,3,11]]});
+        let p = json!([[a - 3600000, 2, 4, 1, 3.01, 22]]);
+        assert_eq!(route(&p, &alt, t, true, Some(t)), (true, 1, "主源日期落后"));
+        for i in 1..=4 {
+            let mut changed = p.clone();
+            changed[0][i] = json!(p[0][i].as_f64().unwrap() + 0.1);
+            assert_eq!(
+                route(&changed, &alt, t, true, Some(t)).2,
+                "开高低收与主源冲突"
+            );
+        }
+        alt["bars"][1][0] = json!(a + 1000);
+        assert_eq!(route(&p, &alt, t, true, Some(t)).2, "日期或日线字段异常");
+    }
 }
