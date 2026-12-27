@@ -8,15 +8,16 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.request
+import http.client
 import release
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT/"state"
 PID = STATE/"session.pid"
 JOBS = {"live": ["./start.sh","live"],
-        "soak": [sys.executable,"scripts/soak.py","--sync"]}
+        "soak": [sys.executable,"scripts/soak.py"]}
 LOCKS = {"live":"writer.lock","soak":"soak.lock"}
+RESTART_DELAY = 30
 
 
 def locked(path):
@@ -47,35 +48,51 @@ def active():
 
 
 def status():
+    conn=http.client.HTTPConnection("127.0.0.1",17861,timeout=3)
     try:
-        req=urllib.request.Request("http://127.0.0.1:17861/feed",headers={"X-Fins":"desk"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=3) as resp:
-            feed=json.load(resp)
+        conn.request("GET","/feed",headers={"X-Fins":"desk","Connection":"close"})
+        with conn.getresponse() as response:
+            length=int(response.getheader("Content-Length","0"))
+            if response.status!=200 or not 0<length<=4_194_304:
+                raise ValueError("unexpected response")
+            raw=response.read(length)
+        if len(raw)!=length:raise ValueError("truncated response")
+        feed=json.loads(raw)
+        if not isinstance(feed,dict):raise ValueError("invalid feed")
         service=feed.get("status","unknown")
         build=feed.get("build","unverified")
-    except (OSError,ValueError):
+    except (OSError,http.client.HTTPException,TypeError,ValueError,RecursionError):
         service="unreachable"
         build=None
+    finally:
+        conn.close()
     config=active()
     print(json.dumps(dict(supervisor=supervisor_pid(),feed=service,
           pin=config.get("pin"),window=config.get("window"),
-          build=build,writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
+          sync=config.get("sync"),build=build,writer=locked(STATE/"writer.lock"),sampler=locked(STATE/"soak.lock")),
           ensure_ascii=False))
 
 
-def supervise(pin=None,window=None,ac=False):
+def sampling(pin=None,window=None,ac=False,sync=False):
+    args=list(JOBS["soak"])
+    if window:
+        args.extend(["--window",window,"--expect",pin])
+        if ac:args.append("--ac-only")
+    if sync:args.append("--sync")
+    # A legacy .sent marker may only mean the local sampler reached its end.
+    prefix=window or "soak"
+    return args,STATE/f"{prefix}.{'published' if sync else 'complete'}"
+
+
+def supervise(pin=None,window=None,ac=False,sync=False):
     with PID.open("a+") as pid:
         fcntl.flock(pid,fcntl.LOCK_EX|fcntl.LOCK_NB)
         pid.truncate(0)
         print(os.getpid(),file=pid,flush=True)
-        info={"pin":pin,"window":window}
+        info={"pin":pin,"window":window,"sync":sync}
         (STATE/"session-info.json").write_text(json.dumps(info))
         tasks=dict(JOBS)
-        completed=STATE/"soak.sent"
-        if window:
-            tasks["soak"]=[*tasks["soak"],"--window",window,"--expect",pin]
-            if ac:tasks["soak"].append("--ac-only")
-            completed=STATE/f"{window}.sent"
+        tasks["soak"],completed=sampling(pin,window,ac,sync)
         running=True
         def stop(*_):
             nonlocal running
@@ -93,7 +110,7 @@ def supervise(pin=None,window=None,ac=False):
                             continue
                         del jobs[name]
                         print(int(time.time()),name,"exit",code,flush=True)
-                        retry[name]=time.monotonic()+30
+                        retry[name]=time.monotonic()+RESTART_DELAY
                     if name=="soak" and completed.exists():
                         continue
                     if time.monotonic()<retry.get(name,0) or locked(STATE/LOCKS[name]):
@@ -105,7 +122,11 @@ def supervise(pin=None,window=None,ac=False):
                             release.check(pin)
                             child_env["FINS_SESSION_BUILD"]=pin
                         if name=="soak":
-                            child_env.pop("FUYAO_API_KEY",None)
+                            for name_of_key in ("FUYAO_API_KEY","TUSHARE_TOKEN","FINS_TEST_CHILD"):
+                                child_env.pop(name_of_key,None)
+                            if not sync:
+                                for name_of_key in ("GH_TOKEN","GITHUB_TOKEN"):
+                                    child_env.pop(name_of_key,None)
                         jobs[name]=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,env=child_env)
                         print(int(time.time()),name,"started",jobs[name].pid,flush=True)
                     except (OSError,ValueError,subprocess.SubprocessError) as exc:
@@ -132,11 +153,14 @@ def main():
     parser.add_argument("--pin")
     parser.add_argument("--window")
     parser.add_argument("--ac-only",action="store_true")
+    parser.add_argument("--sync",action="store_true",help="将采样汇总发布至公开仓库 nikkofu/fins 的 #10 和 #7")
     args=parser.parse_args()
     action=args.action
+    if action in ("stop","status") and (args.sync or args.ac_only or args.pin or args.window is not None):
+        parser.error("查看与停止已有会话不接受启动选项")
     if args.ac_only and not args.window:parser.error("--ac-only 仅用于指定的新窗口")
-    if args.window and (not args.pin or not args.window.isascii() or not args.window.isalnum() or len(args.window)>30):
-        parser.error("命名窗口需要 --pin 与简短字母数字 ID")
+    if args.window is not None and (args.window.lower()=="soak" or not args.pin or not args.window.isascii() or not args.window.isalnum() or len(args.window)>30):
+        parser.error("命名窗口需要 --pin 与简短字母数字 ID，保留名 soak 不可用")
     if action=="start" and supervisor_pid() and args.pin and (args.pin!=active().get("pin") or args.window!=active().get("window")):
         raise SystemExit("已有托管会话，不会覆盖运行中的进程")
     if args.pin and action in ("start","supervise"):
@@ -146,7 +170,7 @@ def main():
     if action=="start" and not supervisor_pid() and args.pin and (locked(STATE/"writer.lock") or locked(STATE/"soak.lock")):
         raise SystemExit("已有独立采集或采样进程，未启动固定版本")
     if action=="supervise":
-        supervise(args.pin,args.window,args.ac_only)
+        supervise(args.pin,args.window,args.ac_only,args.sync)
     elif action=="start":
         if not supervisor_pid():
             with (STATE/"session.log").open("ab") as out:

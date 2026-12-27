@@ -62,8 +62,13 @@ def fixture(point):
     return base.resolve() if len(build)==12 and verified(base,build) else None
 
 
+def check_env():
+    return {k:v for k,v in os.environ.items() if k in
+            ("PATH","HOME","TMPDIR","LANG","LC_ALL","CHROME","USER","LOGNAME","SHELL")}
+
+
 def benchmark(base):
-    p=subprocess.Popen([sys.executable,"tests/desk.py"],cwd=base,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    p=subprocess.Popen([sys.executable,"tests/desk.py"],cwd=base,env=check_env(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     peak=0
     while p.poll() is None:
         # Count only the isolated test's descendants, not personal browser windows.
@@ -81,7 +86,7 @@ def benchmark(base):
 def mock_cli(base):
     try:
         run=subprocess.run([str(base/"check"),"--exact","agents::simulation::isolated_scheduler"],
-                           cwd=base,env={k:v for k,v in os.environ.items() if k!="FINS_TEST_CHILD"},
+                           cwd=base,env=check_env(),
                            capture_output=True,timeout=45)
         return run.returncode==0 and b"1 passed" in run.stdout
     except (OSError,subprocess.TimeoutExpired):
@@ -108,7 +113,7 @@ def publish(issue,body,start):
             return
         except (subprocess.SubprocessError,OSError):
             continue
-    raise RuntimeError(f"请恢复 gh 后运行 python3 scripts/soak.py --sync 补发 #{issue}")
+    raise RuntimeError(f"请恢复 gh 后以相同窗口参数加 --sync 补发 #{issue}")
 
 
 release_log=root/"release-soak.jsonl"
@@ -271,6 +276,17 @@ def named_window(path,expected,ac):
             time.sleep(max(.1,min(62,wait)))
 
 
+def finalize(windows,name,sync):
+    if not windows or any(report(path).get("duration_s",0)<DAY for path,_ in windows):
+        raise RuntimeError("窗口尚未结束，未写入完成标记")
+    (root/f"{name}.complete").touch()
+    for path,label in windows:
+        finish(path,label,sync)
+    if sync:
+        (root/f"{name}.published").touch()
+        (root/f"{name}.sent").touch()  # compatibility with supervisors already running
+
+
 def main():
     parser=argparse.ArgumentParser()
     for key in ("report","sync","release","recovery","ac-only","audit"):
@@ -278,6 +294,10 @@ def main():
     parser.add_argument("--window")
     parser.add_argument("--expect")
     args=parser.parse_args()
+    if args.report and (args.sync or args.ac_only):
+        parser.error("只读报告不接受同步与电源选项")
+    if args.window is not None and (args.recovery or args.release):
+        parser.error("独立窗口不接受旧窗口选项")
     if args.audit and (not args.report or not args.window or args.sync):
         parser.error("--audit 仅适用于本机 --report --window，不允许发布")
     if args.window is not None:
@@ -296,6 +316,8 @@ def main():
                 result["local_usage"]=report_usage(path.parent,start,end)
             print(json.dumps(result,indent=2))
             return
+        if args.window.lower()=="soak":
+            parser.error("soak 为旧窗口保留名，只可读取")
         if not valid_build(args.expect) or len(args.expect)!=12:
             parser.error("--window 需要显式 --expect 12 位提交号")
         def terminate(*_):
@@ -304,8 +326,7 @@ def main():
         with (root/"soak.lock").open("a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             named_window(path,args.expect,args.ac_only)
-            finish(path,"独立固定版本复测",args.sync)
-            (root/f"{args.window}.sent").touch()
+            finalize([(path,"独立固定版本复测")],args.window,args.sync)
         return
     if args.ac_only or args.expect:parser.error("请指定独立补测窗口")
     if args.report:
@@ -315,10 +336,8 @@ def main():
     with (root/"soak.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         windows=sample(recovery=args.recovery or (root/"recovery-window").exists())
-        for path,rows in windows.items():
-            if rows:
-                finish(path,"稳定版本" if path==release_log else "连续性窗口",args.sync)
-        if args.sync:(root/"soak.sent").touch()
+        finalize([(path,"稳定版本" if path==release_log else "连续性窗口")
+                  for path,rows in windows.items() if rows],"soak",args.sync)
 
 
 if __name__=="__main__":

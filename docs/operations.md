@@ -41,7 +41,7 @@ python3 scripts/session.py status
 
 ## 固定服务版本和重新验收
 
-**先确认发布范围。** 下方托管示例会在实测结束后通过已登录的 gh 将汇总发送至公开仓库 nikkofu/fins 的 #10 和 #7。只需本地报告时，在两个终端分别运行 `./start.sh live` 和 `python3 scripts/soak.py --window sample01 --expect "$(./start.sh version)"`，不用托管启动命令。两种方式都需要先准备对应版本的回归文件。
+**默认只在本机记录。** 仅当你明确希望向公开仓库 nikkofu/fins 的 #10 和 #7 发布运行汇总时，才在启动命令末尾加 `--sync`。该选项使用本机登录的 gh。已有会话的选项不会因升级代码而更改。`status` 的 sync 为 null 时，旧会话未记录发布选项或没有会话，不能据此断定不会发布。
 
 在可信、已提交的工作树中执行。启动前先检查 `python3 scripts/session.py status`，若已有会话请先核对运行状态。已存在的服务不会自动升级。
 
@@ -58,13 +58,13 @@ python3 scripts/soak.py --report --window sample01
 
 prepare 保存只读本机二进制副本与内容摘要，不复制密钥、行情或研究配置。--pin 绑定服务二进制和回归文件，启动器仍使用当前工作目录的配置、脚本和账本。变更配置可能影响可比性。子进程重启时复核二进制，若文件不匹配将停止该次启动并记录错误。需回退时先明确停止原会话，使用已有的旧版本 ID 再启动。不要覆盖已有的 24 小时进度。
 
---window 后跟 1 至 30 个字母或数字。新名字使用 state/window-名字.jsonl，原名字断点续采，已结束的名字不重跑。每次采样核对版本、服务与供电状态，每小时执行同一版本的独立测试。采样器仍只向项目指定的 Issues 发布聚合统计。若只需要本机采样，使用已启动的同版本服务与 `python3 scripts/soak.py --window sample01 --expect "$build_id"`，不要同时再启用托管采样。
+--window 后跟 1 至 30 个英文字母或数字，保留名 soak 不可用。新名字使用 state/window-名字.jsonl，原名字断点续采，已结束的名字不重跑。每次采样核对版本、服务与供电状态，每小时执行同一版本的独立测试。可在同版本服务已启动后单独使用 `python3 scripts/soak.py --window sample01 --expect "$build_id"`，不要同时再启用托管采样。
 
 只有明确选择时才在独立验收命令末尾加入 --ac-only。它使用 macOS 的 caffeinate -s 选项，绑定采样进程且限于本次窗口的剩余时间，仅在外接电源时有效。不启用屏幕唤醒，不修改系统设置，不阻止合盖或主动关机。断电、休眠和网络故障仍需按真实缺口核验。正常运行不需要此参数。
 
 ## 独立后台会话
 
-在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。请先按上文准备对应版本的回归文件。启动器在独立会话中托管 live 和一次采样任务。采样器带 --sync，结束后仅将聚合指标发布到 GitHub #10 和 #7。不希望发布时只用前台 `./start.sh live` 和 `python3 scripts/soak.py`。托管进程退出后等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
+在已获项目目录访问权限的终端执行 `python3 scripts/session.py start`，用 `python3 scripts/session.py status` 检查，用 `python3 scripts/session.py stop` 停止。请先按上文准备对应版本的回归文件。启动器在独立会话中托管 live 和一次采样任务。默认只写本机报告。显式使用 `--sync` 时，结束后向 GitHub #10 和 #7 发布聚合指标。被托管的子进程异常退出后，主管进程等待 30 秒再尝试恢复。已有实例持锁时保持原实例，释放后才接管。stop 只停止托管的子进程。
 
 此方式无需修改登录项或将密钥复制到其他目录。macOS 登录任务若显示 Operation not permitted，先检查实际工作目录和启动终端的访问权限。后台会话不会在退出用户会话、重启或系统休眠期间保证运行。state/session.log 记录本机启动与退出情况，勿公开。历史验收窗口应在停止采样后分别归档，不能删除缺口来拼接连续结果。
 
@@ -85,13 +85,15 @@ prepare 保存只读本机二进制副本与内容摘要，不复制密钥、行
 
 ## 运行证据
 
-24 小时采样还会每小时执行一次隔离的模拟调度测试，含失败、队列、超时、重复任务、审批及预算检查。使用预编译的同版本回归程序与临时模拟 CLI，未启用真实模型压测。--sync 会将窗口汇总提交到 #10 并在 #7 留下摘要。关闭采样进程、电脑休眠或 GitHub 授权失效都会影响报告。可重新运行原命令续采；报告不自动判定通过。
+24 小时采样还会每小时执行一次隔离的模拟调度测试，含失败、队列、超时、重复任务、审批及预算检查。使用预编译的同版本回归程序与临时模拟 CLI，未启用真实模型压测。--sync 会将窗口汇总提交到 #10 并在 #7 留下摘要。关闭采样进程或电脑休眠会影响覆盖。可重新运行原命令续采。GitHub 授权失效仅影响已选择的发布，报告不会自动关闭任务。
 
 ## 运行报告核验与补发
 
 `python3 scripts/soak.py --report` 按采样起点划分 1440 个分钟桶，额外的结束点不计入覆盖。浏览器和隔离调度各需覆盖 24 个小时桶。报告保留最大空档、时钟回拨、离线、采集异常、耗时 P95 和残缺日志数。服务进程重启后分段计算 RSS 变化，缺失 PID 的旧记录不参与分段。历史文件字节数是磁盘占用。无真实模型进程观测时，CLI 内存保持未知。
 
-pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核，complete 表示自动检查未见缺口。报告不自动关闭 Issue。若 gh 暂不可用，恢复后重新运行 `python3 scripts/soak.py --sync`，按窗口和 Issue 检查远端标记，成功的报告不会重复发送。运行 `python3 tests/coverage_test.py` 可用合成时钟测试缺口、跨日与重启统计。
+pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核，complete 表示自动检查未见缺口。报告不自动关闭 Issue。每个命名窗口使用 state/名字.complete 表示本地采样结束，state/名字.published 表示两个 Issue 均已同步。旧版 .sent 文件本身不能证明发布。是否满足验收条件看报告的 verdict 和 checks。
+
+只读 `--report` 不能与 `--sync` 或 `--ac-only` 共用。若已选择公开汇总但 gh 暂不可用，托管器会重试。确认原采样器已退出，且使用同一窗口和原固定版本时，才可用 `python3 scripts/soak.py --window sample01 --expect "$build_id" --sync` 补发。未命名窗口可用 `python3 scripts/soak.py --sync`。补发核对本机和远端的 Issue 标记，已成功的报告不会重复发送。运行 `python3 tests/coverage_test.py` 可用合成时钟测试缺口、跨日与重启统计。
 
 ## 版本与连续性复核
 
