@@ -4,6 +4,7 @@ mod audit;
 mod breadth;
 mod chief;
 mod desk;
+mod diagnostics;
 mod flows;
 mod live;
 mod paper;
@@ -366,6 +367,12 @@ fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, u64)> {
 }
 fn main() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or("demo".into());
+    if mode == "attach" {
+        return diagnostics::attach();
+    }
+    if mode == "doctor" {
+        return diagnostics::doctor();
+    }
     if mode == "version" {
         println!("{}", env!("FINS_BUILD"));
         return Ok(());
@@ -529,7 +536,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | validate | flows | usage | tui"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | validate | flows | usage | tui | doctor"
                     .into(),
             );
         }

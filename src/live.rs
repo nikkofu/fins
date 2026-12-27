@@ -6,7 +6,7 @@ use std::{
 };
 #[cfg(test)]
 mod end_to_end;
-const HOST: &str = "127.0.0.1:17861";
+pub(crate) const HOST: &str = "127.0.0.1:17861";
 type Feed = Arc<RwLock<String>>;
 // A speculative browser connection can remain idle while the TUI needs /feed.
 // Bound the queue and worker count, and enforce a total read deadline.
