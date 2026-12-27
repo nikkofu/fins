@@ -194,46 +194,81 @@ fn read(path: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+fn pair(c: &Config, t: Time) -> Result<Vec<V>> {
+    let raw = read("state/supplement-flow-pair.json")?;
+    let doc: V = serde_json::from_slice(&raw)?;
+    let mut summary = parse(
+        doc["main"].as_str().ok_or("资金流快照无主数据")?.as_bytes(),
+        c,
+        t,
+    )?;
+    if !doc["tiers"].is_null() {
+        let mut tiers = parse_tiers(
+            doc["tiers"].as_str().ok_or("分档格式错误")?.as_bytes(),
+            c,
+            t,
+        )?;
+        if tiers["asof"] != summary["asof"] || tiers["source"] != summary["source"] {
+            return Err("同批次资金流来源或日期不一致".into());
+        }
+        attach(&mut summary, &mut tiers, c);
+    }
+    Ok(vec![summary])
+}
+
+fn attach(group: &mut V, item: &mut V, c: &Config) {
+    group["coverage"] = item["coverage"].take();
+    group["levels"] = item["levels"].take();
+    group["level_covered"] = item["covered"].take();
+    for s in &c.symbols {
+        if group["values"].get(s).is_none() {
+            group["values"][s] = V::Null
+        }
+    }
+}
 pub fn snapshot(c: &Config) -> V {
     let t = now();
     let mut groups = vec![];
-    for (label, path) in [("本地授权", LOCAL), ("补充来源", ONLINE)] {
-        if !std::path::Path::new(path).exists() {
-            continue;
-        }
-        let mut item = match read(path).and_then(|raw| parse(&raw, c, t)) {
-            Ok(data) => data,
-            Err(_) => json!({"error":"文件与当前自选不匹配或格式异常"}),
-        };
-        item["kind"] = json!(label);
-        groups.push(item)
-    }
-    for (label, path) in [("本地授权", LOCAL_TIERS), ("补充来源", ONLINE_TIERS)] {
-        if !std::path::Path::new(path).exists() {
-            continue;
-        }
-        let mut item = match read(path).and_then(|raw| parse_tiers(&raw, c, t)) {
-            Ok(data) => data,
-            Err(_) => json!({"error":"分档文件与当前自选不匹配或格式异常"}),
-        };
-        item["kind"] = json!(label);
-        if item["levels"].is_object()
-            && let Some(group) = groups.iter_mut().find(|g| {
-                g["source"] == item["source"]
-                    && g["kind"] == item["kind"]
-                    && g["asof"] == item["asof"]
-            })
-        {
-            group["coverage"] = item["coverage"].take();
-            group["levels"] = item["levels"].take();
-            group["level_covered"] = item["covered"].take();
-            for s in &c.symbols {
-                if group["values"].get(s).is_none() {
-                    group["values"][s] = V::Null
+    for (label, main, levels) in [
+        ("本地授权", LOCAL, LOCAL_TIERS),
+        ("补充来源", ONLINE, ONLINE_TIERS),
+    ] {
+        if main == ONLINE && std::path::Path::new("state/supplement-flow-pair.json").exists() {
+            match pair(c, t) {
+                Ok(items) => {
+                    for mut item in items {
+                        item["kind"] = json!(label);
+                        groups.push(item)
+                    }
                 }
+                Err(_) => groups
+                    .push(json!({"kind":label,"error":"补充资金快照校验失败，请检查自选与文件"})),
             }
-        } else {
-            groups.push(item)
+            continue;
+        }
+        if std::path::Path::new(main).exists() {
+            let mut group = read(main)
+                .and_then(|b| parse(&b, c, t))
+                .unwrap_or_else(|_| json!({"error":"文件与当前自选不匹配或格式异常"}));
+            group["kind"] = json!(label);
+            groups.push(group)
+        }
+        if std::path::Path::new(levels).exists() {
+            let mut item = read(levels)
+                .and_then(|b| parse_tiers(&b, c, t))
+                .unwrap_or_else(|_| json!({"error":"分档文件与当前自选不匹配或格式异常"}));
+            item["kind"] = json!(label);
+            if item["levels"].is_object()
+                && let Some(group) = groups.iter_mut().find(|g| {
+                    g["source"] == item["source"]
+                        && g["kind"] == item["kind"]
+                        && g["asof"] == item["asof"]
+                })
+            {
+                attach(group, &mut item, c)
+            } else {
+                groups.push(item)
+            }
         }
     }
     if let Ok(raw) = read("state/supplement-flow-status.json")
