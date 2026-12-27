@@ -60,6 +60,7 @@ def run():
         ("Rust + 本机浏览器端到端", ["cargo","test","--offline","--locked","--quiet"]),
         ("独立 Release 构建", ["cargo","build","--offline","--locked","--release"]),
         ("采样、覆盖、发布、数据源", [sys.executable,"-m","unittest","discover","-s","tests","-p","*_test.py"]),
+        ("历史实验重放", [sys.executable,"tests/validation.py"]),
         ("终端", [sys.executable,"tests/tui.py"]),
         ("交互图表", [sys.executable,"tests/desk.py"]),
         ("净额 CSV", [sys.executable,"tests/flow_import.py"]),

@@ -13,6 +13,7 @@ impl App {
                 "↑ ↓ 或 j k 选择记录，Home / End 到首尾".into(),
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
                 "用量与档案页 [ 前一天  ] 后一天  t 今天".into(),
+                "策略页 Enter 查看历史验证，v 切换训练段 / 留出段".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
                 "行情页 + / - 调整日线范围，概览最多显示 90 根".into(),
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
@@ -426,13 +427,14 @@ impl App {
                     }
                 }
             }
+            5 if self.expanded => return self.show_experiment(selected),
             5 => {
                 let plan = &d["plan"];
                 let st = &d["study"];
                 p.head.push((
                     TEAL,
                     format!(
-                        "次日 {}   候选 {}  ·  仅研究",
+                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证",
                         val(&plan["next"]),
                         rows(&plan["plans"]).len()
                     ),

@@ -48,7 +48,9 @@ struct Config {
     auto_review: bool,
 }
 fn config() -> Result<Config> {
-    let c: Config = toml::from_str(&fs::read_to_string("fins.toml")?)?;
+    checked_config(toml::from_str(&fs::read_to_string("fins.toml")?)?)
+}
+fn checked_config(c: Config) -> Result<Config> {
     if !(1..=20).contains(&c.symbols.len())
         || c.symbols.iter().enumerate().any(|(i, s)| {
             c.symbols[..i].contains(s)
@@ -380,6 +382,9 @@ fn main() -> Result<()> {
     if matches!(mode.as_str(), "usage" | "tui") {
         return tui::launch(&mode);
     }
+    if mode == "validate" {
+        return validation::run();
+    }
     let c = config()?;
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;
@@ -400,7 +405,6 @@ fn main() -> Result<()> {
     }
     match mode.as_str() {
         "flows" => flows::cli(&c)?,
-        "validate" => validation::run(&c)?,
         "chief" => chief::cli()?,
         "paper" => paper::run(&c)?,
         "breadth" => println!("{}", breadth::scan()?),

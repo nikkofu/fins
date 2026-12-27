@@ -16,6 +16,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod history;
 mod layout;
 mod pages;
+mod validation;
 const TABS: [&str; 9] = [
     "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
 ];
@@ -188,6 +189,8 @@ struct App {
     history: Vec<V>,
     closing: V,
     account: V,
+    experiment: V,
+    train: bool,
     previous: Vec<(Color, String)>,
     size: (u16, u16),
     help: bool,
@@ -277,6 +280,7 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        self.train = false;
         self.query.clear();
         self.editing = false;
         self.expanded = false;
@@ -416,6 +420,7 @@ pub fn launch(mode: &str) -> Result<()> {
             Key::Esc if app.help => app.help = false,
             Key::Esc if app.expanded => {
                 app.expanded = false;
+                app.index = 0;
                 app.scroll = 0
             }
             Key::Esc => break,
@@ -448,10 +453,18 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             Key::PageDown => app.scroll = app.scroll.saturating_add(3),
             Key::PageUp => app.scroll = app.scroll.saturating_sub(3),
+            Key::Char('v') if app.tab == 5 && app.expanded && !app.help => {
+                app.train = !app.train;
+                app.index = 0;
+                app.scroll = 0;
+                app.query.clear();
+            }
             Key::Enter => {
-                if matches!(app.tab, 1 | 8) && !app.help {
+                if matches!(app.tab, 1 | 5 | 8) && !app.help {
                     app.expanded = !app.expanded;
-                    if app.tab == 8 {
+                    if matches!(app.tab, 5 | 8) {
+                        app.train = false;
+                        app.reload_local();
                         app.index = 0;
                         app.query.clear()
                     }

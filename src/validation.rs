@@ -1,5 +1,7 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+const ARCHIVES: &str = "state/experiments";
+const METHOD: &str = "gap-open-paired-v1";
 
 const INPUT: &str = "state/validation-input.json";
 pub fn refresh(c: &Config) -> Result<()> {
@@ -77,6 +79,10 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
     let (mut missing, mut signals, mut rejected, mut filled, mut unresolved) = (0, 0, 0, 0, 0);
     let (mut gross, mut net, mut benchmark) = (0., 0., 0.);
     let mut log = vec![];
+    let mut exclusions = Vec::new();
+    let mut reasons = BTreeMap::<&str, u64>::new();
+    let mut missing_dates = vec![];
+    let mut breadth_rejected = 0;
     for w in dates.windows(4) {
         let at = |s: &str, j: usize| bar(&data["bars"][s][w[j]]);
         let Some(pairs) = c
@@ -86,12 +92,20 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
             .collect::<Option<Vec<_>>>()
         else {
             missing += 1;
+            missing_dates.push(w[1]);
             continue;
         };
         let up = pairs.iter().filter(|(_, a, b)| b.close > a.close).count();
         if (up as f64) < c.min_breadth * pairs.len() as f64 {
+            breadth_rejected += 1;
             continue;
         }
+        let mut exclude = |symbol: &str, reason: &'static str| {
+            *reasons.entry(reason).or_default() += 1;
+            exclusions.push(
+                json!({"symbol":symbol,"signal":w[1],"entry":w[2],"exit":w[3],"reason":reason}),
+            );
+        };
         let mut selected = vec![];
         for (s, a, b) in pairs {
             if !screen::qualifies(c, (b.close / a.close - 1.) * 100., b.close, b.high, b.low) {
@@ -99,10 +113,19 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
             }
             signals += 1;
             let Some(entry) = at(s, 2) else {
+                exclude(s, "entry_missing");
                 rejected += 1;
                 continue;
             };
             if entry.open <= b.high || entry.high == entry.low {
+                exclude(
+                    s,
+                    if entry.open <= b.high {
+                        "open_below_or_equal_trigger"
+                    } else {
+                        "entry_flat"
+                    },
+                );
                 rejected += 1;
                 continue;
             }
@@ -121,11 +144,18 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
             })
             .collect::<Option<Vec<_>>>();
         for (s, p) in selected {
-            let Some(exit) = at(s, 3).filter(|x| x.high > x.low) else {
+            let Some(exit) = at(s, 3) else {
+                exclude(s, "exit_missing");
+                unresolved += 1;
+                continue;
+            };
+            if exit.high == exit.low {
+                exclude(s, "exit_flat");
                 unresolved += 1;
                 continue;
             };
             let Some(ref basket) = basket else {
+                exclude(s, "baseline_incomplete");
                 unresolved += 1;
                 continue;
             };
@@ -146,24 +176,129 @@ fn window(c: &Config, data: &V, dates: &[&str], cost: f64) -> V {
             None
         }
     };
-    json!({"first":dates.first(),"last":dates.last(),"windows":dates.len().saturating_sub(3),"missing":missing,"signals":signals,"no_entry":rejected,"unresolved":unresolved,"matched":filled,"gross_pct":pct(gross),"net_pct":pct(net),"baseline_pct":pct(benchmark),"excess_pct":pct(net-benchmark),"audit":log})
+    json!({"first":dates.first(),"last":dates.last(),"windows":dates.len().saturating_sub(3),"missing":missing,"signals":signals,"no_entry":rejected,"unresolved":unresolved,"matched":filled,"gross_pct":pct(gross),"net_pct":pct(net),"baseline_pct":pct(benchmark),"excess_pct":pct(net-benchmark),"audit":log,"excluded":exclusions,"excluded_reasons":reasons,"missing_dates":missing_dates,"breadth_rejected":breadth_rejected})
 }
-pub fn run(c: &Config) -> Result<()> {
-    if env::args().nth(2).as_deref() == Some("--refresh") {
-        refresh(c)?
+fn calculate(c: &Config, data: &V, fee: u32, slip: u32) -> Result<V> {
+    if fee > 500 || slip > 500 {
+        return Err("单项成本必须在 0 到 500 基点".into());
     }
-    let data: V = serde_json::from_str(
-        &fs::read_to_string(INPUT).map_err(|_| "先执行 ./start.sh validate --refresh")?,
-    )?;
-    let dates: Vec<_> = rows(&data["dates"]).iter().filter_map(V::as_str).collect();
+    let dates = rows(&data["dates"])
+        .iter()
+        .map(|v| v.as_str().ok_or("交易日期格式无效"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let captured = data["captured"]
+        .as_str()
+        .ok_or("缺少输入时间")?
+        .parse::<Time>()?
+        .with_timezone(now().offset());
     if dates.len() < 30
         || data["adjust"] != "forward"
+        || data["source"] != "fuyao"
+        || dates.iter().any(|day| {
+            day.len() != 8
+                || !day.bytes().all(|v| v.is_ascii_digit())
+                || chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_err()
+        })
+        || dates
+            .last()
+            .is_some_and(|day| *day >= date(captured).as_str())
         || dates.windows(2).any(|w| w[0] >= w[1])
         || c.symbols.iter().any(|s| !data["bars"][s].is_object())
     {
         return Err("验证集无效或自选变更，请刷新".into());
     }
     let (train, test) = dates.split_at(dates.len() * 7 / 10);
+    let cost = (fee + slip) as f64 / 10000.;
+    Ok(
+        json!({"method":METHOD,"source":data["source"],"train":window(c,data,train,cost),
+       "holdout":window(c,data,test,cost),"fee_bps":fee,"slippage_bps":slip,"captured":data["captured"],
+       "adjust":data["adjust"],"symbols":c.symbols,"min_gain":c.min_gain,"max_gain":c.max_gain,
+       "min_breadth":c.min_breadth,"min_position":screen::MIN_POSITION}),
+    )
+}
+
+fn archive(input: &V, report: &V) -> Result<String> {
+    fs::create_dir_all(ARCHIVES)?;
+    let id = format!(
+        "{}-{}",
+        now().format("%Y%m%d-%H%M%S-%f"),
+        std::process::id()
+    );
+    let path = format!("{ARCHIVES}/{id}.json");
+    let blob = json!({"schema":1,"build":env!("FINS_BUILD"),"input":input,"report":report,"id":id});
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(blob.to_string().as_bytes())?;
+    file.sync_all()?;
+    Ok(id)
+}
+
+fn reproduce(id: &str) -> Result<V> {
+    if !(15..=48).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err("实验编号无效".into());
+    }
+    let raw: V = serde_json::from_str(&fs::read_to_string(format!("{ARCHIVES}/{id}.json"))?)?;
+    let cached = &raw["report"];
+    if raw["schema"] != 1 || raw["id"] != id || cached["method"] != METHOD {
+        return Err("报告编号或计算方法不匹配".into());
+    }
+    let c = checked_config(Config {
+        symbols: serde_json::from_value(cached["symbols"].clone())?,
+        goal: String::new(),
+        min_gain: cached["min_gain"].as_f64().ok_or("缺少涨幅下限")?,
+        max_gain: cached["max_gain"].as_f64().ok_or("缺少涨幅上限")?,
+        min_breadth: cached["min_breadth"].as_f64().ok_or("缺少上涨比例")?,
+        interval_seconds: 300,
+        auto_review: false,
+    })?;
+    let report = calculate(
+        &c,
+        &raw["input"],
+        serde_json::from_value(cached["fee_bps"].clone())?,
+        serde_json::from_value(cached["slippage_bps"].clone())?,
+    )?;
+    if &report != cached {
+        return Err("独立重算与已保存的逐笔记录不一致，原报告保持不变".into());
+    }
+    Ok(
+        json!({"id":id,"verified":true,"original_build":raw["build"],"verifier_build":env!("FINS_BUILD"),
+             "method":METHOD,"holdout_signals":report["holdout"]["signals"],"matched":report["holdout"]["matched"]}),
+    )
+}
+
+pub fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(2).collect();
+    match args.as_slice() {
+        [op, id] if op == "--reproduce" => {
+            println!("{}", reproduce(id)?);
+            return Ok(());
+        }
+        [op] if op == "--list" => {
+            if Path::new(ARCHIVES).is_dir() {
+                let mut entries = fs::read_dir(ARCHIVES)?
+                    .filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(str::to_string))
+                    .filter(|s| s.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
+                    .collect::<Vec<_>>();
+                entries.sort();
+                for id in entries.iter().rev() {
+                    println!("{id}")
+                }
+            }
+            return Ok(());
+        }
+        [] => (),
+        [v] if v == "--refresh" => (),
+        _ => return Err("validate [--refresh | --list | --reproduce 实验编号]".into()),
+    }
+    let c = config()?;
+    fs::create_dir_all("state")?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("state/validation.lock")?;
+    lock.try_lock()?;
     let fee = env::var("FINS_FEE_BPS")
         .unwrap_or("3".into())
         .parse::<u32>()?;
@@ -171,13 +306,24 @@ pub fn run(c: &Config) -> Result<()> {
         .unwrap_or("5".into())
         .parse::<u32>()?;
     if fee > 500 || slip > 500 {
-        return Err("单项成本必须在 0 到 500 基点".into());
+        return Err("费用与滑点设置不在允许范围内".into());
     }
-    let cost = (fee + slip) as f64 / 10000.;
-    let mut report = json!({"train":window(c,&data,train,cost),"holdout":window(c,&data,test,cost),"fee_bps":fee,"slippage_bps":slip,"captured":data["captured"],"adjust":data["adjust"],"symbols":c.symbols,"min_gain":c.min_gain,"max_gain":c.max_gain,"min_breadth":c.min_breadth});
+    if !args.is_empty() {
+        refresh(&c)?
+    }
+    let data: V = serde_json::from_str(
+        &fs::read_to_string(INPUT).map_err(|_| "先执行 ./start.sh validate --refresh")?,
+    )?;
+    let mut report = calculate(&c, &data, fee, slip)?;
+    let id = archive(&data, &report)?;
+    reproduce(&id)?;
+    report["experiment"] = json!(id);
+    report["build"] = json!(env!("FINS_BUILD"));
     save("state/validation.json", &report.to_string())?;
     for k in ["train", "holdout"] {
-        report[k].as_object_mut().unwrap().remove("audit");
+        for key in ["audit", "excluded", "missing_dates"] {
+            report[k].as_object_mut().unwrap().remove(key);
+        }
     }
     println!("{report}");
     Ok(())

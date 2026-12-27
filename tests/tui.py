@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (state/f"{day}.jsonl").write_text(json.dumps({"time":"2026-12-25T15:11:00+08:00","plan":{"day":day,"phase":"盘后","confirmed":True,"plans":[],"next":"20991231"}})+"\n")
     (state/"session-info.json").write_text(json.dumps({"window":"test","pin":"123456789012"}))
     (state/"window-test.jsonl").write_text(json.dumps({"online":True,"at":time.time()})+"\n")
+    (state/"validation.json").write_text(json.dumps(dict(train=dict(audit=[]),holdout=dict(excluded=[dict(signal="20250101",symbol="X",reason="entry_missing")]))))
     data=subprocess.check_output([binary,"usage"],cwd=tmp)
     assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
     assert subprocess.check_output([binary,"usage","--json",day],cwd=tmp)==data
@@ -50,6 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
         check(None,"AI 用量")
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行","档案","模拟"],1):
             check(str(k).encode()," /   "+title)
+        check(b"6","策略")
+        check(b"\r","买入日行情缺失")
+        check(b"v","训练段")
+        check(b"\r","Enter 查看历史验证")
         check(b"8","收盘证据")
         check(b"7","test   采样中")
         check(b"9","当前空仓")

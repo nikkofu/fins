@@ -168,6 +168,12 @@ impl App {
     pub(super) fn reload_local(&mut self) {
         match self.tab {
             4 => self.reload_flows(),
+            5 if self.expanded => {
+                self.experiment = fs::read_to_string("state/validation.json")
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default()
+            }
             6 => self.reload_windows(),
             7 => {
                 self.history = read_history(&self.day).unwrap_or_else(|_| {
