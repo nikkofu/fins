@@ -4,15 +4,44 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{Arc, RwLock},
 };
+#[cfg(test)]
+mod end_to_end;
 const HOST: &str = "127.0.0.1:17861";
 type Feed = Arc<RwLock<String>>;
+// A speculative browser connection can remain idle while the TUI needs /feed.
+// Bound the queue and worker count, and enforce a total read deadline.
+fn clients(feed: &Feed) -> Result<std::sync::mpsc::SyncSender<TcpStream>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    let inbox = Arc::new(std::sync::Mutex::new(rx));
+    for i in 0..4 {
+        let view = Arc::clone(feed);
+        let queue = Arc::clone(&inbox);
+        thread::Builder::new()
+            .name(format!("fins-http-{i}"))
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                loop {
+                    let socket = { queue.lock().unwrap().recv() };
+                    let Ok(socket) = socket else { return };
+                    let _ = serve(socket, &view);
+                }
+            })?;
+    }
+    Ok(tx)
+}
 fn serve(mut socket: TcpStream, feed: &Feed) -> Result<()> {
+    socket.set_nonblocking(false)?;
     let limit = Some(std::time::Duration::from_secs(2));
-    socket.set_read_timeout(limit)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     socket.set_write_timeout(limit)?;
     let mut buf = [0; 8192];
     let mut n = 0;
     while n < buf.len() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        socket.set_read_timeout(Some(remaining))?;
         let k = socket.read(&mut buf[n..])?;
         if k == 0 {
             return Ok(());
@@ -23,11 +52,21 @@ fn serve(mut socket: TcpStream, feed: &Feed) -> Result<()> {
         }
     }
     let req = std::str::from_utf8(&buf[..n])?;
-    if !req.ends_with("\r\n\r\n")
-        || !req
-            .lines()
-            .any(|l| l.eq_ignore_ascii_case(&format!("Host: {HOST}")))
+    let addr = socket.local_addr()?;
+    let hosts = req
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim())
+        .collect::<Vec<_>>();
+    if !addr.ip().is_loopback()
+        || !req.ends_with("\r\n\r\n")
+        || hosts.len() != 1
+        || hosts[0] != addr.to_string()
     {
+        socket.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
         return Ok(());
     }
     let (kind, body) = match req.lines().next() {
@@ -70,6 +109,14 @@ fn serve(mut socket: TcpStream, feed: &Feed) -> Result<()> {
         body.len()
     )?;
     Ok(())
+}
+fn research_snapshot(feed: &Feed) -> Result<V> {
+    let mut snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.remove("flows");
+        obj.remove("agents");
+    }
+    Ok(snapshot)
 }
 fn research(c: &Config, d: &V) -> V {
     let mut out = json!({});
@@ -163,10 +210,10 @@ pub fn run(c: &Config) -> Result<()> {
             *lock = current.to_string()
         }
     })?;
-    let view = feed.clone();
+    let workers = clients(&feed)?;
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
-            let _ = serve(socket, &view);
+            let _ = workers.try_send(socket);
         }
     });
     println!("Fins  http://{HOST}   Ctrl+C 停止");
@@ -221,10 +268,7 @@ pub fn run(c: &Config) -> Result<()> {
                 }
                 delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
                 publish(&feed, c, status, delay);
-                let mut snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
-                if let Some(obj) = snapshot.as_object_mut() {
-                    obj.remove("flows");
-                }
+                let snapshot = research_snapshot(&feed)?;
                 degraded = status != "已同步"
                     || rows(&snapshot["news"]).is_empty()
                     || rows(&snapshot["hot"]).is_empty()
@@ -249,7 +293,7 @@ fn feed_is_read_only_and_conditional() {
     let feed = Arc::new(RwLock::new("{}".to_owned()));
     let get = |path: &str, headers: &str| {
         let mut s = TcpStream::connect(addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{headers}\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}\r\n").unwrap();
         serve(listener.accept().unwrap().0, &feed).unwrap();
         let mut text = String::new();
         s.read_to_string(&mut text).unwrap();

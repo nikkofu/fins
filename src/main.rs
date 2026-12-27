@@ -322,7 +322,9 @@ fn save(path: &str, data: &str) -> Result<()> {
 }
 fn cycle(c: &Config) -> Result<(String, u64)> {
     let d = collect(c, now())?;
-    let t = now();
+    process_snapshot(c, d, now())
+}
+fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, u64)> {
     let (mut report, plan) = analyze(c, &d, t)?;
     let day = date(t);
     let mut state: V = match fs::read_to_string("state/signals.json") {

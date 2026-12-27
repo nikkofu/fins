@@ -1,0 +1,202 @@
+//! Offline end-to-end check, run in a new process so no user data is read or written.
+use super::*;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const TEST: &str = "live::end_to_end::isolated_stack";
+
+#[test]
+fn isolated_stack() {
+    if env::var_os("FINS_STACK_CHILD").is_some() {
+        // Refuse to use the real project even when the test marker leaks into the environment.
+        let cwd = env::current_dir().unwrap();
+        assert!(
+            cwd.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("fins-stack-")
+        );
+        assert!(cwd.read_dir().unwrap().next().is_none());
+        fs::create_dir("state").unwrap();
+        exercise().unwrap();
+        return;
+    }
+    let dir = env::temp_dir().join(format!(
+        "fins-stack-{}-{}",
+        std::process::id(),
+        now().timestamp_millis()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let mut cmd = Command::new(env::current_exe().unwrap());
+    cmd.current_dir(&dir)
+        .args(["--exact", TEST, "--nocapture"])
+        .env_remove("FUYAO_API_KEY")
+        .env("FINS_STACK_CHILD", "1")
+        .stdin(Stdio::null());
+    let result = cmd.output();
+    fs::remove_dir_all(&dir).unwrap();
+    let output = result.unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn exercise() -> Result<()> {
+    let c: Config = toml::from_str(include_str!("../../fins.example.toml"))?;
+    let t: Time = "2026-12-25T15:10:00+08:00".parse()?;
+    let next: Time = "2026-12-28T10:00:00+08:00".parse()?;
+    let secret = "local-SAMPLE-do-not-share";
+    fs::write(".env", format!("FUYAO_API_KEY={secret}"))?;
+    fs::write(
+        "state/local-flows.csv",
+        format!(
+            "source,thscode,asof,main_net_yuan\nlocal-e2e,{},2026-12-24,555123.19\n",
+            c.symbols[0]
+        ),
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let feed = Feed::default();
+    let workers = clients(&feed)?;
+    let running = Arc::new(AtomicBool::new(true));
+    let work = running.clone();
+    listener.set_nonblocking(true)?;
+    let server = thread::spawn(move || {
+        while work.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((s, _)) => {
+                    let _ = workers.try_send(s);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(3))
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let get = |path: &str, host: String| -> Result<String> {
+        let mut sock = TcpStream::connect(addr)?;
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+        write!(
+            sock,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut raw = String::new();
+        sock.read_to_string(&mut raw)?;
+        Ok(raw)
+    };
+    let mut tag = String::new();
+    // Pre-close, valid close, network failure, resumed next session and close.
+    for time in [t - Duration::hours(1), t] {
+        let mut sample = demo(&c, time);
+        sample["news"]["items"][0]["title"] = json!("Fixture: </script><script>bad()</script>");
+        process_snapshot(&c, sample, time)?;
+        publish(&feed, &c, "已同步", 300);
+        let current = tui::feed_at(&mut tag, addr)?.unwrap();
+        assert_eq!(current["plan"]["confirmed"], time == t);
+        assert!(tui::feed_at(&mut tag, addr)?.is_none());
+        assert!(!current.to_string().contains(secret));
+        let restricted = research_snapshot(&feed)?;
+        assert!(restricted.get("flows").is_none() && !restricted.to_string().contains("local-e2e"));
+        assert_eq!(current["flows"][0]["covered"], 1);
+        assert_eq!(current["plan"]["screens"].as_array().unwrap().len(), 3);
+    }
+    // A pre-connected browser socket may not yet have sent its request.
+    let idle = [
+        TcpStream::connect(addr)?,
+        TcpStream::connect(addr)?,
+        TcpStream::connect(addr)?,
+    ];
+    assert!(tui::feed_at(&mut tag, addr)?.is_none());
+    drop(idle);
+    assert!(get("/.env", addr.to_string())?.contains("404 Not Found"));
+    assert!(get("/feed", addr.to_string())?.contains("404 Not Found"));
+    assert!(get("/feed", "127.0.0.1:1".into())?.contains("400 Bad Request"));
+    assert!(get("/", format!("{addr}\r\nHost: {addr}"))?.contains("400 Bad Request"));
+    let page = get("/", addr.to_string())?;
+    assert!(
+        page.starts_with("HTTP/1.1 200") && !page.contains("local-e2e") && !page.contains(secret)
+    );
+    let close: V = serde_json::from_str(&feed.read().unwrap())?;
+    let report = tui::test_page(close.clone(), 5);
+    assert!(report.contains("候选 2") && report.contains("20261228"));
+    assert_eq!(rows(&close["plan"]["plans"]).len(), 2);
+    desk::render()?;
+    let exported = fs::read_to_string("state/desk.html")?;
+    assert!(
+        !exported.contains("local-e2e")
+            && !exported.contains(secret)
+            && !exported.contains("<script>bad()")
+    );
+    if env::var("FINS_CHECK_BROWSER").as_deref() == Ok("1") {
+        let profile = env::current_dir()?.join("chrome");
+        let browser = env::var("CHROME").unwrap_or_else(|_| {
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()
+        });
+        let result = Command::new(browser)
+            .args([
+                "--headless",
+                "--disable-background-networking",
+                "--no-first-run",
+                "--disable-gpu",
+                "--virtual-time-budget=2500",
+                "--dump-dom",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("http://{addr}/"))
+            .output()?;
+        let dom = String::from_utf8(result.stdout)?;
+        assert!(
+            result.status.success()
+                && dom.contains("候选 2 只")
+                && dom.contains("local-e2e")
+                && dom.contains("20261228")
+                && !dom.contains(secret)
+        );
+    }
+    publish(&feed, &c, "采集失败 · 仅显示缓存", 300);
+    let failed = tui::feed_at(&mut tag, addr)?.unwrap();
+    assert_eq!(failed["plan"], close["plan"]);
+    assert!(failed["agents"]["error"].is_string());
+    let mut live = demo(&c, next);
+    live["quotes"]["item"][0]["high_price"] = json!(12.);
+    live["quotes"]["item"][0]["last_price"] = json!(11.5);
+    process_snapshot(&c, live, next)?;
+    publish(&feed, &c, "已同步", 300);
+    let recovered = tui::feed_at(&mut tag, addr)?.unwrap();
+    assert_eq!(recovered["tracking"][0]["status"], "突破");
+    assert!(recovered["agents"]["error"].is_null());
+    assert!(tui::test_page(recovered, 5).contains("跟踪"));
+    let end = next + Duration::hours(6);
+    process_snapshot(&c, demo(&c, end), end)?;
+    publish(&feed, &c, "已同步", 300);
+    let final_day = tui::feed_at(&mut tag, addr)?.unwrap();
+    assert_eq!(final_day["tracking"][0]["status"], "突破");
+    assert_eq!(final_day["tracking"][1]["status"], "到期未观察到越界");
+    assert_eq!(records::REQUESTS.load(Ordering::Relaxed), 0);
+    // The collector uses today's clock for dispatch, so exercise its actual runtime path
+    // with a new fixture after the fixed-date next-session assertions.
+    let live_time = now();
+    let mut request = research_snapshot(&feed)?;
+    request["captured"] = json!(live_time.to_rfc3339());
+    request["plan"]["day"] = json!(date(live_time));
+    let (send, recv) = std::sync::mpsc::channel();
+    let scheduler = agents::start(false, move |board| {
+        let _ = send.send(board);
+    })?;
+    scheduler.replace(Some(request))?;
+    let board = recv.recv_timeout(std::time::Duration::from_secs(3))?;
+    assert_eq!(board["calls"], 0);
+    assert_eq!(rows(&board["items"]).len(), 11);
+    assert!(!board.to_string().contains("local-e2e"));
+    let audit = audit::read(&date(live_time))?;
+    assert_eq!(audit["calls"], 0);
+    assert_eq!(audit["token_totals_match"], true);
+    assert_eq!(records::REQUESTS.load(Ordering::Relaxed), 0);
+    running.store(false, Ordering::Relaxed);
+    server.join().unwrap();
+    assert!(tui::feed_at(&mut tag, addr).is_err());
+    Ok(())
+}

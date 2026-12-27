@@ -85,8 +85,15 @@ impl Drop for Terminal {
     }
 }
 fn feed(tag: &mut String) -> Result<Option<V>> {
+    feed_at(tag, SERVER.parse()?)
+}
+pub(crate) fn feed_at(tag: &mut String, server: std::net::SocketAddr) -> Result<Option<V>> {
+    if !server.ip().is_loopback() {
+        return Err("只允许本机服务".into());
+    }
+
     let timeout = Wait::from_millis(600);
-    let mut stream = TcpStream::connect_timeout(&SERVER.parse()?, timeout)?;
+    let mut stream = TcpStream::connect_timeout(&server, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let condition = if tag.is_empty() {
@@ -96,7 +103,7 @@ fn feed(tag: &mut String) -> Result<Option<V>> {
     };
     write!(
         stream,
-        "GET /feed HTTP/1.1\r\nHost: {SERVER}\r\nX-Fins: desk\r\n{condition}Connection: close\r\n\r\n"
+        "GET /feed HTTP/1.1\r\nHost: {server}\r\nX-Fins: desk\r\n{condition}Connection: close\r\n\r\n"
     )?;
     let mut raw = String::new();
     stream.take(4194304).read_to_string(&mut raw)?;
@@ -114,6 +121,24 @@ fn feed(tag: &mut String) -> Result<Option<V>> {
         .unwrap_or("")
         .to_string();
     Ok(Some(data))
+}
+#[cfg(test)]
+pub(crate) fn test_page(data: V, tab: usize) -> String {
+    let app = App {
+        data,
+        tab,
+        connected: true,
+        window: 30,
+        ..App::default()
+    };
+    let p = app.page(118, 0);
+    p.head
+        .into_iter()
+        .chain(p.list)
+        .map(|(_, v)| v)
+        .chain(p.detail)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 fn val(v: &V) -> String {
     match v {
