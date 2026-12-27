@@ -72,24 +72,26 @@ def report_usage(folder: Path, start: float, end: float) -> dict:
             if (not count(calls) or not isinstance(history,list) or not isinstance(pending,dict)
                     or calls < len(history) + len(pending)):
                 raise ValueError("invalid counters")
-            events=[(row["result"],False) for row in history]+[(v,True) for v in pending.values()]
-            if any(not isinstance(r,dict) for r,_ in events):
-                raise ValueError("invalid records")
+            events=[(row["result"],None) for row in history]+list((v,k) for k,v in pending.items())
+            ids=set()
+            for value,pending_id in events:
+                if not isinstance(value,dict) or (pending_id is not None and "call_id" in value):
+                    raise ValueError("invalid record")
+                if pending_id is None and "call_id" not in value:
+                    continue  # Unnumbered legacy history can still carry a recorded launch time.
+                key=pending_id if pending_id is not None else value["call_id"]
+                if (not isinstance(key,str) or not key.isascii() or not key.isdecimal()
+                        or len(key)>20 or key.startswith("0") or int(key)>calls or key in ids):
+                    raise ValueError("invalid identifier")
+                ids.add(key)
         except (OSError,KeyError,ValueError,TypeError,AttributeError):
             item["state"]="invalid"
             continue
         item["state"]="read"
         item["unassigned"]=calls-len(events)
-        ids=set()
-        for value,is_pending in events:
+        for value,pending_id in events:
+            is_pending=pending_id is not None
             timestamp=value.get("started")
-            key=value.get("call_id")
-            if key is not None:
-                if type(key) not in (str,int) or str(key) in ids:
-                    item["unassigned"]+=1
-                    item["state"]="invalid"
-                    continue
-                ids.add(str(key))
             if not count(timestamp) or not (midnight <= timestamp < midnight+86400):
                 item["unassigned"]+=1
                 continue

@@ -1,5 +1,6 @@
 //! Read-only usage reconciliation. Never export prompts or model responses.
 use super::*;
+mod integrity;
 use std::collections::BTreeMap;
 
 pub fn validate(state: &V) -> Result<()> {
@@ -103,9 +104,39 @@ fn summarize(day: &str, state: &V) -> Result<V> {
         json!({"day":day,"calls":calls,"unknown_receipts":calls-known,
         "unassigned_calls":unassigned,"saved_reservation":state["reserved"],
         "recorded_tokens":state["tokens"],"recorded_cost_units":state["cost"],
+        "integrity":integrity::inspect(day,state,&all,unassigned,matched),
         "token_totals_match":matched,"details":all.summary(),"groups":list}),
     )
 }
+pub fn admission(day: &str, state: &V, token_limit: bool) -> Result<()> {
+    let report = summarize(day, state)?;
+    if let Some(warning) = warning(&report) {
+        return Err(format!("{warning}，暂停自动推理，原账本保留").into());
+    }
+    if token_limit && report["integrity"]["unreserved_unknown"] != 0 {
+        return Err("当日存在未预留的未知用量，暂停自动推理".into());
+    }
+    Ok(())
+}
+
+pub fn warning(report: &V) -> Option<&'static str> {
+    let details = &report["integrity"];
+    match details["state"].as_str() {
+        Some("matched") => None,
+        Some("partial") => Some("旧账本或明细不足，无法完整核对"),
+        _ => Some(match details["problems"][0].as_str() {
+            Some("tokens") => "回执合计与账本不一致",
+            Some("cost") => "费用与任务明细不一致",
+            Some("reservation") => "预留额度与任务明细不一致",
+            Some("cache") => "模型缓存与已完成任务不一致",
+            Some("identifier") => "调用编号缺失、重复或超出范围",
+            Some("time") => "任务时间与归属日期不一致",
+            Some("receipt") => "用量回执格式异常",
+            _ => "调用账本明细异常",
+        }),
+    }
+}
+
 fn ledger(day: &str) -> Result<V> {
     if day.len() != 8
         || !day.bytes().all(|b| b.is_ascii_digit())
@@ -157,8 +188,8 @@ pub fn terminal(day: &str) -> Result<V> {
 pub fn run(day: &str) -> Result<()> {
     let result = read(day)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
-    if result["token_totals_match"] != true {
-        return Err("调用回执与账本总量不符".into());
+    if result["integrity"]["state"] == "conflict" {
+        return Err(warning(&result).unwrap_or("调用账本不一致").into());
     }
     Ok(())
 }

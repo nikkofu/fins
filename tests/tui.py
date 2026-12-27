@@ -30,6 +30,15 @@ with tempfile.TemporaryDirectory() as tmp:
     data=subprocess.check_output([binary,"usage"],cwd=tmp)
     assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
     assert subprocess.check_output([binary,"usage","--json",day],cwd=tmp)==data
+    assert json.loads(data)["integrity"]["state"]=="partial"
+    record=state/f"{day}-agents.json"
+    record.write_text(json.dumps(dict(fixture,tokens=100)))
+    raw=record.read_bytes()
+    result=subprocess.run([binary,"usage","--json"],cwd=tmp,capture_output=True,timeout=5)
+    assert result.returncode!=0 and b"PRIVATE" not in result.stdout+result.stderr
+    assert json.loads(result.stdout)["integrity"]["state"]=="conflict"
+    assert record.read_bytes()==raw
+    record.write_text(json.dumps(fixture))
     master,slave=pty.openpty()
     before=termios.tcgetattr(slave)
     def resize(w,h):

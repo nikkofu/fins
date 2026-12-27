@@ -199,8 +199,15 @@ impl App {
                         format!("费用单位  {}", meter(get("cost").unwrap_or(0), Some(limit))),
                     ));
                 }
-                if u["token_totals_match"] != true {
-                    p.head.push((RED, "回执合计与账本不一致".into()))
+                if let Some(warning) = audit::warning(u) {
+                    p.head.push((
+                        if u["integrity"]["state"] == "partial" {
+                            GOLD
+                        } else {
+                            RED
+                        },
+                        warning.into(),
+                    ))
                 }
                 p.head.push((
                     DIM,

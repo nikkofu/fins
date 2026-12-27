@@ -40,6 +40,24 @@ class UsageWindow(unittest.TestCase):
             self.assertEqual(t["token_total"],5)
             self.assertEqual(t["cache_reads"],2)
 
+    def test_inflight_ids_cannot_double_count_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            path=folder/"19700101-agents.json"
+            for key in ("1","0","02","9","１２"):
+                data=dict(calls=2,history=[dict(result=dict(call_id="1",started=10,at=11))],
+                          pending={key:dict(started=15,reserved_tokens=12)})
+                path.write_text(json.dumps(data))
+                r=report_usage(folder,1,100)
+                self.assertFalse(r["attribution_complete"])
+                self.assertEqual(r["days"][0]["state"],"invalid")
+                self.assertEqual(r["totals"]["attempts"],0)
+            data["pending"]={"2":dict(started=15,reserved_tokens=12)}
+            path.write_text(json.dumps(data))
+            r=report_usage(folder,1,100)
+            self.assertTrue(r["attribution_complete"])
+            self.assertEqual(r["totals"]["attempts"],2)
+
     def test_invalid_does_not_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

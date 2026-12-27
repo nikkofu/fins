@@ -89,6 +89,7 @@ fn validate(s: &Settings) -> Result<()> {
     if !(1..=8).contains(&s.max_parallel)
         || s.daily_calls > 500
         || s.reserve_tokens > 10_000_000
+        || (s.daily_tokens.is_some_and(|v| v > 0) && s.reserve_tokens == 0)
         || s.cost_per_call
             .values()
             .any(|u| *u == 0 || *u > 1_000_000_000)
@@ -514,7 +515,7 @@ fn dispatch_at(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"calls":0,"cache":{}}),
         Err(e) => return Err(e.into()),
     };
-    audit::validate(&state)?;
+    audit::admission(&day, &state, s.daily_tokens.is_some())?;
     let mut total = state["tokens"].as_u64().unwrap_or(0);
     let mut known = state["known"].as_u64().unwrap_or(0);
     if state["history"].is_null() {
@@ -528,9 +529,7 @@ fn dispatch_at(
         save(&file, &state.to_string())?;
     }
     let calls = state["calls"].as_u64().ok_or("缺少调用计数")?;
-    let mut reserved = state["reserved"]
-        .as_u64()
-        .unwrap_or_else(|| calls.saturating_sub(known).saturating_mul(s.reserve_tokens));
+    let mut reserved = state["reserved"].as_u64().unwrap_or_default();
     let mut cost = state["cost"].as_u64().unwrap_or(0);
     let unknown_cost = state["priced"].as_u64().unwrap_or(0) < calls;
     let mut board = json!({"cost":cost,"costLimit":s.daily_cost_units,"reserved":reserved,"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
@@ -726,14 +725,15 @@ fn dispatch_at(
             let calls = state["calls"].as_u64().ok_or("用量记录损坏")?;
             let amount = s.cost_per_call.get(&r.provider).copied().unwrap_or(0);
             if calls >= s.daily_calls
-                || s.daily_cost_units
-                    .is_some_and(|limit| unknown_cost || cost.saturating_add(amount) > limit)
+                || s.daily_cost_units.is_some_and(|limit| {
+                    unknown_cost || cost.checked_add(amount).is_none_or(|n| n > limit)
+                })
                 || s.daily_tokens.is_some_and(|limit| {
                     total >= limit
                         || total
-                            .saturating_add(reserved)
-                            .saturating_add(s.reserve_tokens)
-                            > limit
+                            .checked_add(reserved)
+                            .and_then(|n| n.checked_add(s.reserve_tokens))
+                            .is_none_or(|n| n > limit)
                 })
             {
                 board["items"][i]["status"] = json!("预算已用完");
@@ -1084,6 +1084,16 @@ exit 1
             audit::terminal(&date(now())).unwrap()["events"][0]["failure"],
             "CLI 未授权或登录已失效"
         );
+        // A damaged daily journal stays untouched. No board or worker is launched.
+        let mut damaged: V = serde_json::from_str(&ledger).unwrap();
+        damaged["tokens"] = json!(0);
+        let damaged = damaged.to_string();
+        save(&ledger_path, &damaged).unwrap();
+        s.daily_calls = 10;
+        assert!(dispatch(&s, &d, &|_| panic!("unexpected worker")).is_err());
+        assert_eq!(fs::read_to_string(&ledger_path).unwrap(), damaged);
+        s.reserve_tokens = 0;
+        assert!(validate(&s).is_err());
         fs::write(&mock, "#!/bin/sh\nsleep 5\n").unwrap();
         clone.timeout = 1;
         clone.model = "slow".into();

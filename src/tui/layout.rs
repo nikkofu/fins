@@ -97,8 +97,18 @@ impl App {
                     ),
                     (DIM, "角色        CLI         调用   Token".into()),
                 ];
-                if u["token_totals_match"] != true {
-                    page.head.insert(1, (RED, "回执合计与账本不一致".into()));
+                if let Some(warning) = audit::warning(u) {
+                    page.head.insert(
+                        1,
+                        (
+                            if u["integrity"]["state"] == "partial" {
+                                GOLD
+                            } else {
+                                RED
+                            },
+                            warning.into(),
+                        ),
+                    );
                 }
                 for (x, (_, label)) in rows(&u["groups"]).iter().zip(&mut page.list) {
                     *label = format!(
