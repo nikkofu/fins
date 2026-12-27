@@ -291,15 +291,7 @@ fn invoke(role: &str, r: &Route, evidence: &str) -> Result<provider::Reply> {
     let _ = fs::remove_dir_all(dir);
     result
 }
-fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
-    let tracking = fs::read_to_string(format!("state/{}-tracking.json", date(now())))
-        .ok()
-        .and_then(|s| serde_json::from_str::<V>(&s).ok())
-        .unwrap_or_default();
-    evidence_for(d, rows(&tracking["plans"]), now())
-}
-
-pub(crate) fn evidence_for(d: &V, tracked: &[V], t: Time) -> Vec<(&'static str, String, bool)> {
+pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> {
     let plan = &d["plan"];
     let q = rows(&d["quotes"]["item"]);
     let gains: Vec<_> = q
@@ -314,16 +306,6 @@ pub(crate) fn evidence_for(d: &V, tracked: &[V], t: Time) -> Vec<(&'static str, 
     let turnover: f64 = amounts.iter().sum();
     let n = rows(&plan["plans"]).len();
     let close = plan["confirmed"] == true;
-    let triggered = tracked.iter().filter(|p| p["status"] == "突破").count();
-    let cancelled = tracked.iter().filter(|p| p["status"] == "取消").count();
-    let missed = tracked
-        .iter()
-        .filter(|p| p["status"] == "到期无有效采样")
-        .count();
-    let no_cross = tracked
-        .iter()
-        .filter(|p| p["status"] == "到期未观察到越界")
-        .count();
     let avg = gains.iter().sum::<f64>() / count.max(1) as f64;
     let market = breadth::context(d, up, count);
     let phase = clean(&plan["phase"]);
@@ -407,14 +389,7 @@ pub(crate) fn evidence_for(d: &V, tracked: &[V], t: Time) -> Vec<(&'static str, 
             },
             close && n > 0,
         ),
-        (
-            "review",
-            format!(
-                "跟踪 {} · 突破 {triggered} · 取消 {cancelled} · 到期未见越界 {no_cross} · 缺样本 {missed}",
-                tracked.len()
-            ),
-            !tracked.is_empty(),
-        ),
+        ("review", "待目标日证据核对".to_owned(), false),
         (
             "memory",
             format!(
@@ -542,7 +517,7 @@ fn dispatch_at(
     let mission = chief::record(d, &routes(s), t)?;
     board["chief"] = mission.clone();
     let mut queue = Vec::new();
-    for (i, (name, mut note, mut ready)) in evidence(d).into_iter().enumerate() {
+    for (i, (name, mut note, mut ready)) in evidence_for(d, t).into_iter().enumerate() {
         if name == "chief" {
             note = format!(
                 "{} · {} · {}",
@@ -563,21 +538,22 @@ fn dispatch_at(
                 note = "未匹配到目标为今天的已确认计划".into();
                 ready = false;
             } else {
-                note += &format!(
-                    " · 对应 {} 的收盘计划，{}，需复核 {} 项",
+                let outcomes = rows(&due["outcomes"]);
+                let count =
+                    |label: &str| outcomes.iter().filter(|v| v["observed"] == label).count();
+                ready = due["review_ready"] == true;
+                note = format!(
+                    "{} 收盘计划 · {} · 跟踪 {} 项 · 突破 {} · 失效 {} · 到期未见越界 {} · 需核对 {} 项",
                     clean(&due["source_day"]),
                     clean(&due["phase"]),
+                    outcomes.len(),
+                    count("观察到突破"),
+                    count("观察到失效"),
+                    count("到期未观察到越界"),
                     due["discrepancies"]
                 );
-                if rows(&due["outcomes"]).is_empty()
-                    || rows(&due["outcomes"]).iter().any(|v| {
-                        matches!(
-                            v["observed"].as_str(),
-                            Some("跟踪与计划不匹配" | "越界证据无效")
-                        )
-                    })
-                {
-                    ready = false;
+                if !ready {
+                    note += " · 等待完整且一致的跟踪证据";
                 }
             }
         }
@@ -639,13 +615,14 @@ fn dispatch_at(
                 row["status"] = json!("依据超长，暂停推理");
             } else if ready {
                 let prev = &state["cache"][name];
+                let scoped = sensitive || name == "review";
                 let same_case =
-                    !sensitive || (prev["event"] == mission["id"] && prev["input"] == note);
+                    !scoped || (prev["event"] == mission["id"] && prev["input"] == note);
                 if !same_case && cached(prev, r, now().timestamp()) {
                     row["status"] = json!("新事件等待冷却");
                 } else if same_case
                     && (cached(prev, r, now().timestamp())
-                        || (!sensitive
+                        || (!scoped
                             && prev["ok"] == true
                             && prev["input"] == note
                             && prev["provider"] == r.provider
@@ -852,7 +829,7 @@ mod tests {
     }
     #[test]
     fn roles_wait_for_data() {
-        let v = evidence(&json!({}));
+        let v = evidence_for(&json!({}), now());
         assert_eq!(v.len(), 11);
         assert!(!v[8].2);
         assert!(!v[5].2)

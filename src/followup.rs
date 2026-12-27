@@ -15,6 +15,7 @@ fn matching_tracking<'a>(tracking: &'a V, plan: &V, item: &V) -> Option<&'a V> {
         || tracking["day"] != plan["day"]
         || tracking["rules"] != plan["rules"]
         || tracking["confirmed"] != true
+        || rows(&tracking["plans"]).len() != rows(&plan["plans"]).len()
     {
         return None;
     }
@@ -59,6 +60,64 @@ fn range(bars: &V, symbol: &str, target: &str, high: f64, low: f64) -> &'static 
     }
 }
 
+fn check_samples(row: &V, target: &str, t: Time) -> std::result::Result<(), &'static str> {
+    let status = row["status"].as_str();
+    let crossing = matches!(status, Some("突破" | "取消"));
+    let count = match row.get("samples") {
+        None => 0,
+        Some(n) => n.as_u64().ok_or("采样计数无效")?,
+    };
+    if !row["status"].is_null()
+        && !matches!(
+            status,
+            Some("突破" | "取消" | "到期无有效采样" | "到期未观察到越界")
+        )
+    {
+        return Err("未知跟踪状态");
+    }
+    if !crossing && (!row["observed"].is_null() || !row["price"].is_null()) {
+        return Err("状态与越界记录不一致");
+    }
+    if count == 0 {
+        if crossing
+            || status == Some("到期未观察到越界")
+            || !row["first_asof"].is_null()
+            || !row["last_asof"].is_null()
+        {
+            return Err("缺少有效采样次数");
+        }
+        return Ok(());
+    }
+    let first = stamp(&row["first_asof"]).ok_or("缺少首笔逐股时间")?;
+    let last = stamp(&row["last_asof"]).ok_or("缺少末笔逐股时间")?;
+    if [first, last]
+        .into_iter()
+        .any(|at| date(at) != target || !session::trading(at) || at > t + Duration::seconds(10))
+    {
+        return Err("采样不在目标交易时段");
+    }
+    if first > last
+        || (count == 1) != (first == last)
+        || count > (last - first).num_milliseconds() as u64 + 1
+    {
+        return Err("首末时间与采样次数矛盾");
+    }
+    if status == Some("到期无有效采样") {
+        return Err("到期状态与采样次数矛盾");
+    }
+    if crossing {
+        let observed = row["observed"]
+            .as_str()
+            .and_then(|s| s.parse::<Time>().ok())
+            .map(|at| at.with_timezone(t.offset()))
+            .ok_or("缺少越界观察时间")?;
+        if observed > t || !session::fresh(observed, last) {
+            return Err("越界时末笔报价已过期或时间异常");
+        }
+    }
+    Ok(())
+}
+
 fn assess(close: &V, tracking: &V, bars: &V, t: Time, confirmed_end: bool) -> Result<V> {
     let plan = &close["plan"];
     let day = plan["day"].as_str().ok_or("缺少计划日期")?;
@@ -88,36 +147,23 @@ fn assess(close: &V, tracking: &V, bars: &V, t: Time, confirmed_end: bool) -> Re
         }
         let track = matching_tracking(tracking, plan, item);
         let samples = track.and_then(|row| row["samples"].as_u64());
-        let bad_sample = track.is_some_and(|row| {
-            samples.is_some_and(|n| n > 0)
-                && ["first_asof", "last_asof"].iter().any(|field| {
-                    stamp(&row[*field]).is_none_or(|at| {
-                        date(at) != target
-                            || !session::trading(at)
-                            || at > t + Duration::seconds(10)
-                    })
-                })
-        });
-
+        let mut invalid = track.and_then(|row| check_samples(row, target, t).err());
         let observed = if waiting {
+            invalid = None;
             "待到目标日开盘"
         } else if !tracking.is_null() && track.is_none() {
             "跟踪与计划不匹配"
-        } else if bad_sample {
+        } else if invalid.is_some() {
             "越界证据无效"
         } else if let Some(row) = track {
             let value = row["price"].as_f64();
-            let valid = row["observed"]
-                .as_str()
-                .and_then(|v| v.parse::<Time>().ok())
-                .is_some_and(|at| {
-                    let local = at.with_timezone(t.offset());
-                    date(local) == target && session::trading(local) && local <= t
-                });
             match row["status"].as_str() {
-                Some("突破") if valid && value.is_some_and(|p| p > high) => "观察到突破",
-                Some("取消") if valid && value.is_some_and(|p| p > 0. && p < low) => "观察到失效",
-                Some("突破" | "取消") => "越界证据无效",
+                Some("突破") if value.is_some_and(|p| p > high) => "观察到突破",
+                Some("取消") if value.is_some_and(|p| p > 0. && p < low) => "观察到失效",
+                Some("突破" | "取消") => {
+                    invalid = Some("越界价格与原阈值不符");
+                    "越界证据无效"
+                }
                 _ if finished && samples.is_some_and(|n| n > 0) => "到期未观察到越界",
                 _ if finished => "无有效采样证据",
                 _ => "观察中",
@@ -138,8 +184,20 @@ fn assess(close: &V, tracking: &V, bars: &V, t: Time, confirmed_end: bool) -> Re
         );
         let missed = matches!(observed, "无有效采样证据" | "到期未观察到越界")
             && matches!(daily, "仅高于上界" | "仅低于下界" | "双向越界，先后未知");
-        let issue = matches!(observed, "越界证据无效" | "跟踪与计划不匹配") || conflict || missed;
-        outcomes.push(json!({"review":issue,"symbol":s,"trigger":high,"invalidate":low,"samples":if waiting{None}else{samples},
+        let missing_daily = matches!(daily, "无对应日线" | "日线日期重复" | "日线无效");
+        let sufficient = !waiting
+            && invalid.is_none()
+            && samples.is_some_and(|n| n > 0)
+            && !missing_daily
+            && !conflict
+            && !missed;
+        let issue = matches!(
+            observed,
+            "越界证据无效" | "跟踪与计划不匹配" | "无有效采样证据"
+        ) || conflict
+            || missed
+            || missing_daily;
+        outcomes.push(json!({"review":issue,"reason":invalid,"sufficient":sufficient,"symbol":s,"trigger":high,"invalidate":low,"samples":if waiting{None}else{samples},
             "observed":observed,"daily":daily,"conflict":conflict,"sampling_gap":missed}));
     }
     let phase = if plans.is_empty() {
@@ -154,6 +212,7 @@ fn assess(close: &V, tracking: &V, bars: &V, t: Time, confirmed_end: bool) -> Re
     Ok(
         json!({"source_day":day,"target_day":target,"captured":close["captured"],"origin":close["origin"],
              "phase":phase,"outcomes":outcomes,"confirmed_end":finished,
+             "review_ready":!outcomes.is_empty() && outcomes.iter().all(|x|x["sufficient"]==true),
              "discrepancies":outcomes.iter().filter(|x|x["review"]==true).count()}),
     )
 }
@@ -221,11 +280,13 @@ pub fn cli() -> Result<()> {
     );
     for item in rows(&result["outcomes"]) {
         println!(
-            "{}   轮询 {}   日线 {}{}",
+            "{}   轮询 {}   日线 {}  {}",
             clean(&item["symbol"]),
             clean(&item["observed"]),
             clean(&item["daily"]),
-            if item["conflict"] == true {
+            if item["reason"].is_string() {
+                item["reason"].as_str().unwrap_or_default()
+            } else if item["conflict"] == true {
                 " · 证据冲突"
             } else if item["sampling_gap"] == true {
                 " · 可能漏采"
@@ -241,6 +302,47 @@ pub fn cli() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proof_requires_count_order_time_and_freshness() {
+        let t: Time = "2026-12-28T11:00:00+08:00".parse().unwrap();
+        let last = t - Duration::minutes(1);
+        let proof = json!({"status":"突破","price":11.1,"observed":last.to_rfc3339(),
+            "samples":2,"first_asof":(last-Duration::minutes(1)).timestamp_millis(),"last_asof":last.timestamp_millis()});
+        assert!(check_samples(&proof, "20261228", t).is_ok());
+        for (field, value) in [
+            ("first_asof", V::Null),
+            ("last_asof", V::Null),
+            (
+                "first_asof",
+                json!((last + Duration::seconds(1)).timestamp_millis()),
+            ),
+            (
+                "last_asof",
+                json!((last + Duration::days(1)).timestamp_millis()),
+            ),
+            (
+                "observed",
+                json!((last - Duration::seconds(11)).to_rfc3339()),
+            ),
+            (
+                "observed",
+                json!((last + Duration::minutes(5)).to_rfc3339()),
+            ),
+            ("samples", json!(0)),
+            ("samples", json!(1)),
+            ("samples", json!(-1)),
+            ("status", json!("未知")),
+            ("status", json!("到期无有效采样")),
+        ] {
+            let mut changed = proof.clone();
+            changed[field] = value;
+            assert!(
+                check_samples(&changed, "20261228", t + Duration::hours(1)).is_err(),
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn exact_target_and_missing_are_distinct() {
         let t: Time = "2026-12-29T16:00:00+08:00".parse().unwrap();
@@ -263,9 +365,22 @@ mod tests {
         tracking["plans"][0]["status"] = json!("突破");
         tracking["plans"][0]["observed"] = json!("2026-12-28T10:45:00+08:00");
         tracking["plans"][0]["price"] = json!(11.1);
+        let old = assess(&close, &tracking, &bars, t, true).unwrap();
+        assert_eq!(old["outcomes"][0]["observed"], "越界证据无效");
+        assert_eq!(old["review_ready"], false);
+        let at: Time = "2026-12-28T10:44:58+08:00".parse().unwrap();
+        tracking["plans"][0]["samples"] = json!(1);
+        for k in ["first_asof", "last_asof"] {
+            tracking["plans"][0][k] = json!(at.timestamp_millis());
+        }
         let result = assess(&close, &tracking, &bars, t, true).unwrap();
         assert_eq!(result["outcomes"][0]["observed"], "观察到突破");
         assert_eq!(result["outcomes"][0]["conflict"], false);
+        assert_eq!(result["review_ready"], true);
+        assert_eq!(
+            assess(&close, &tracking, &V::Null, t, true).unwrap()["review_ready"],
+            false
+        );
         let no_cross = json!({"S":[[(t-Duration::days(1)).timestamp_millis(),10,11,9,10,1]]});
         assert_eq!(
             assess(&close, &tracking, &no_cross, t, true).unwrap()["discrepancies"],

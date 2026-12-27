@@ -109,7 +109,7 @@ impl App {
         chief["approval"] = json!(false);
         chief["blocked"] = json!("演示事件不接受审批，不启动模型");
         let bill = ledger(t);
-        let items=agents::evidence_for(&data,&[],t).into_iter().map(|(name,note,ready)|{
+        let items=agents::evidence_for(&data,t).into_iter().map(|(name,note,ready)|{
             let last=&bill["cache"][name];
             if !last.is_null(){
                 let mut row=json!({"name":name,"note":note,"provider":last["provider"],"last":last,

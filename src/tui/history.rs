@@ -305,6 +305,9 @@ impl App {
                             clean(&row["daily"]),
                             val(&row["samples"])
                         ));
+                        if let Some(reason) = row["reason"].as_str() {
+                            lines.push(format!("证据异常 · {reason}"));
+                        }
                         if row["conflict"] == true {
                             lines.push("证据冲突 · 请查原始快照和价格口径".into())
                         }
