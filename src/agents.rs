@@ -291,6 +291,11 @@ fn evidence(d: &V) -> Vec<(&'static str, String, bool)> {
             "news",
             rows(&d["news"])
                 .iter()
+                .filter(|x| {
+                    stamp(&x[0]).is_some_and(|at| {
+                        at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
+                    })
+                })
                 .take(3)
                 .map(|x| clean(&x[1]))
                 .collect::<Vec<_>>()
@@ -497,10 +502,32 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
         if mission["priority"] == 0
             && matches!(
                 name,
-                "market" | "sentiment" | "capital" | "technical" | "strategy" | "risk"
+                "market"
+                    | "sentiment"
+                    | "capital"
+                    | "technical"
+                    | "strategy"
+                    | "risk"
+                    | "chief"
+                    | "memory"
+                    | "review"
             )
         {
             ready = false
+        }
+        if name == "news" {
+            ready = ready
+                && rows(&d["news"]).iter().any(|x| {
+                    stamp(&x[0]).is_some_and(|at| {
+                        at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
+                    })
+                });
+        }
+        if name == "heat" {
+            ready = ready
+                && stamp(&d["heatTime"]).is_some_and(|at| {
+                    at <= now() + Duration::seconds(10) && now() - at < Duration::hours(24)
+                });
         }
         let approval =
             name == "strategy" && mission["approval"] == true && mission["decision"] != "approve";
@@ -771,9 +798,23 @@ mod simulation {
         s.agents.insert("chief".into(), clone.clone());
         s.agents.insert("memory".into(), clone.clone());
         s.daily_calls = 3;
-        let d = json!({"plan":{"day":date(now())},"quotes":{"item":[{"asof":now().timestamp_millis(),"volume":1,"price_change_ratio_pct":1}]}});
+        let d = json!({"plan":{"day":date(now()),"open":true},"quotes":{"item":[{"asof":now().timestamp_millis(),"volume":1,"price_change_ratio_pct":1}]}});
         let history = std::cell::RefCell::new(Vec::new());
         let display = |v| history.borrow_mut().push(v);
+        let mut holiday = d.clone();
+        holiday["plan"]["open"] = json!(false);
+        holiday["plan"]["next"] = json!(date(now() + Duration::days(1)));
+        holiday["plan"]["phase"] = json!("休市");
+        dispatch(&s, &holiday, &display).unwrap();
+        assert_eq!(history.borrow().last().unwrap()["calls"], 0);
+        assert_eq!(
+            history.borrow().last().unwrap()["chief"]["event"],
+            "休市观察"
+        );
+        holiday["plan"]["open"] = V::Null;
+        dispatch(&s, &holiday, &display).unwrap();
+        assert_eq!(history.borrow().last().unwrap()["calls"], 0);
+        history.borrow_mut().clear();
         dispatch(&s, &d, &display).unwrap();
         let first = history.borrow()[0].clone();
         assert_eq!(first["running"], 2);

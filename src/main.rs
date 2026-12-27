@@ -344,6 +344,7 @@ fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, u64)> {
         }
     }
     if plan["confirmed"] == true {
+        save(&format!("state/{day}-close.json"), &json!({"captured":t.to_rfc3339(),"plan":plan,"quotes":q,"calendar":d["calendar"]["item"],"build":env!("FINS_BUILD")}).to_string())?;
         save("state/signals.json", &plan.to_string())?;
     }
     report += "快照时间取逐股请求最早值，数据就绪时间不代表最后成交。仅研究，无订单。\n";
@@ -410,6 +411,38 @@ fn main() -> Result<()> {
             }
         }
         "health" => println!("{}", records::health()?),
+        "close" => {
+            let day = env::args().nth(2);
+            let r = records::close(day.as_deref())?;
+            println!(
+                "收盘证据 · {} · {}",
+                clean(&r["plan"]["day"]),
+                clean(&r["origin"])
+            );
+            println!(
+                "采集 {}   次日 {}   候选 {}",
+                clean(&r["captured"]),
+                clean(&r["plan"]["next"]),
+                rows(&r["plan"]["plans"]).len()
+            );
+            for x in rows(&r["plan"]["screens"]) {
+                println!("{}  {}", clean(&x["symbol"]), clean(&x["reason"]))
+            }
+            for x in rows(&r["plan"]["plans"]) {
+                println!(
+                    "{}  突破 {} · 失效 {}",
+                    clean(&x["symbol"]),
+                    x["trigger"],
+                    x["invalidate"]
+                )
+            }
+            for x in rows(&r["plan"]["reasons"]) {
+                println!("{}", clean(x))
+            }
+            if r["plan"]["screens"].is_null() {
+                println!("旧记录缺少当时的逐股筛选条件，未按现有配置推算。")
+            }
+        }
         "live" => live::run(&c)?,
         "history" => desk::history(&c)?,
         "desk" => desk::render()?,
@@ -496,7 +529,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | validate | flows | usage | tui"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | validate | flows | usage | tui"
                     .into(),
             );
         }

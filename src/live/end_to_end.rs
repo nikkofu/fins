@@ -160,6 +160,14 @@ fn exercise() -> Result<()> {
     let failed = tui::feed_at(&mut tag, addr)?.unwrap();
     assert_eq!(failed["plan"], close["plan"]);
     assert!(failed["agents"]["error"].is_string());
+    let confirmed = records::close(Some("20261225"))?;
+    assert_eq!(confirmed["plan"]["plans"], close["plan"]["plans"]);
+    let mut degraded = demo(&c, t + Duration::hours(1));
+    degraded["calendar"] = V::Null;
+    process_snapshot(&c, degraded, t + Duration::hours(1))?;
+    assert_eq!(records::close(Some("20261225"))?, confirmed);
+    assert_eq!(desk::payload()?["plan"]["open"], false);
+    assert!(records::close(Some("../.env")).is_err());
     let mut live = demo(&c, next);
     live["quotes"]["item"][0]["high_price"] = json!(12.);
     live["quotes"]["item"][0]["last_price"] = json!(11.5);

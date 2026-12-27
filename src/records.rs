@@ -88,3 +88,65 @@ pub fn health() -> Result<V> {
         json!({"samples":points.len(),"first":points.first().map(|v|&v["at"]),"last":points.last().map(|v|&v["at"]),"failures":points.iter().filter(|v|v["success"]==false).count(),"requests":points.iter().filter_map(|v|v["requests"].as_u64()).sum::<u64>(),"min_rss_kib":rss().min(),"max_rss_kib":rss().max()}),
     )
 }
+
+/// Inspect confirmed closing observations without using today's screening parameters.
+pub fn close(requested: Option<&str>) -> Result<V> {
+    use std::io::BufRead;
+    let mut dates = vec![];
+    if let Some(day) = requested {
+        if day.len() != 8
+            || !day.bytes().all(|b| b.is_ascii_digit())
+            || chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_err()
+        {
+            return Err("日期应为 YYYYMMDD".into());
+        }
+        dates.push(day.to_owned())
+    } else {
+        for file in fs::read_dir("state")? {
+            let name = file?.file_name().to_string_lossy().into_owned();
+            if let Some(day) = name
+                .strip_suffix("-close.json")
+                .or_else(|| name.strip_suffix(".jsonl"))
+                && day.len() == 8
+                && day.bytes().all(|v| v.is_ascii_digit())
+                && day <= date(now()).as_str()
+            {
+                dates.push(day.to_owned());
+            }
+        }
+        dates.sort_unstable_by(|a, b| b.cmp(a));
+        dates.dedup();
+    }
+    for day in dates {
+        let valid = |item: &V| {
+            item["plan"]["day"] == day
+                && item["plan"]["confirmed"] == true
+                && item["plan"]["next"].is_string()
+        };
+        let path = format!("state/{day}-close.json");
+        if std::path::Path::new(&path).exists() {
+            let mut snapshot: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+            if !valid(&snapshot) {
+                return Err("收盘存档异常".into());
+            }
+            snapshot["origin"] = json!("收盘存档");
+            return Ok(snapshot);
+        }
+        let path = format!("state/{day}.jsonl");
+        if let Ok(file) = fs::File::open(path) {
+            let mut latest = None;
+            for row in std::io::BufReader::new(file).lines() {
+                let item: V = serde_json::from_str(&row?)?;
+                if valid(&item) {
+                    latest = Some(item)
+                }
+            }
+            if let Some(mut record) = latest {
+                record["origin"] = json!("采集日志中的最后一次确认");
+                record["captured"] = record["time"].take();
+                return Ok(record);
+            }
+        }
+    }
+    Err("没有已确认的收盘证据".into())
+}

@@ -45,7 +45,7 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
         .filter(|x| x["price_change_ratio_pct"].as_f64().is_some_and(|v| v > 0.))
         .count();
     let expired = n == 0
-        || d["plan"]["open"] == false
+        || d["plan"]["open"] != true
         || q.iter().any(|x| {
             stamp(&x["asof"]).is_none_or(|s| {
                 date(s) != day
@@ -58,7 +58,15 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
     let split = context.contains("分化");
     let p = &d["plan"];
     let candidate = p["confirmed"] == true && !rows(&p["plans"]).is_empty();
-    let (event, priority, roles, mut counter) = if expired {
+    let closed = p["open"] == false && p["phase"] == "休市" && p["next"].is_string();
+    let (event, priority, roles, mut counter) = if closed {
+        (
+            "休市观察",
+            0,
+            vec!["news", "heat"],
+            "休市暂停价格推理。仅检查有时间依据的新闻与热榜，历史计划不自动沿用。".into(),
+        )
+    } else if expired {
         (
             "行情待核验",
             0,
@@ -177,9 +185,9 @@ pub fn cli() -> Result<()> {
 fn events() {
     let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
     let ts = t.timestamp_millis();
-    let mut d = json!({"quotes":{"timestamp":ts,"item":[{"asof":ts,"price_change_ratio_pct":1,"volume":10}]},"breadth":{"timestamp":ts,"up":1,"down":9}});
+    let mut d = json!({"plan":{"open":true},"quotes":{"timestamp":ts,"item":[{"asof":ts,"price_change_ratio_pct":1,"volume":10}]},"breadth":{"timestamp":ts,"up":1,"down":9}});
     assert_eq!(plan(&d, t, &V::Null)["priority"], 2);
-    d["plan"] = json!({"confirmed":true,"plans":[{}]});
+    d["plan"] = json!({"open":true,"confirmed":true,"plans":[{}]});
     assert_eq!(plan(&d, t, &V::Null)["priority"], 1);
     assert_eq!(plan(&d, t + Duration::minutes(5), &V::Null)["priority"], 0);
 }

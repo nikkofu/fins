@@ -255,7 +255,13 @@ pub fn run(c: &Config) -> Result<()> {
                 }
                 let snapshot = desk::payload()?;
                 let phase = clean(&snapshot["plan"]["phase"]);
-                if matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
+                if snapshot["plan"]["next"].is_null() {
+                    status = "日历未确认 · 暂停价格推理";
+                } else if rows(&snapshot["news"]).is_empty() || rows(&snapshot["hot"]).is_empty() {
+                    status = "资讯或热榜缺失 · 数据不完整";
+                }
+                if snapshot["plan"]["open"] == true
+                    && matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
                     && t.timestamp() - last_scan >= 3600
                     && delay >= 180
                 {

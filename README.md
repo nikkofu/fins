@@ -262,3 +262,7 @@ python3 tests/levels_import.py state/levels.csv
 ### 离线全链路回归
 
 执行 `FINS_CHECK_BROWSER=1 cargo test --locked --offline live::end_to_end::isolated_stack -- --exact`，可用 CHROME 指定浏览器。该测试在独立临时工作目录和随机回环端口中模拟收盘前、收盘确认、失败缓存、次日重新采集和跟踪到期。它使用真实 HTTP 响应和渲染代码，检查端口与 Host、敏感配置隔离、模型调用次数、账本、条件请求和关闭后的连接错误。未设置 FINS_CHECK_BROWSER 时仍验证 HTTP 和终端逻辑，但不启动 Chrome。
+
+### 休市、缓存与复盘
+
+`./start.sh close` 查看最近确认的收盘证据，传入 YYYYMMDD 可查指定日期。新版本确认收盘后写入 state/YYYYMMDD-close.json，降级轮次只更新当时的快照，不会覆盖确认过的计划。老版本使用当日日志中最后一条确认记录，原配置缺失时不补造依据。休市、日历未确认或逐股数据异常时，自动研究暂停价格任务和相关模型调用。资讯与热榜仅在已启用且有 24 小时内时间依据时才可调用，仍受调用预算约束。
