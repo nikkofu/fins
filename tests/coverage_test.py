@@ -49,4 +49,42 @@ class Coverage(unittest.TestCase):
             path.write_text("\n".join(lines).replace('"next_delay_s": 3600','"next_delay_s": 300'))
             self.assertIn("cycle_deadline_misses",report(log)["checks"])
 
+    def test_named_window_needs_readiness_and_complete_service_resources(self):
+        build="012345abcdef"
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"window-test.jsonl"
+            health=Path(tmp)/"19700101-health.jsonl"
+            points=[]
+            cycles=[]
+            for i in range(1441):
+                sample=dict(at=60*i,online=True,expected=build,build=build,ready=True,late=False)
+                if i%60==0 and i<1440:
+                    sample.update(mock_ok=True,browser_ok=True,browser_kib=20,check_build=build)
+                    cycles.append(dict(at=dt.datetime.fromtimestamp(i*60,dt.timezone.utc).isoformat(),pid=5,
+                                     rss_kib=11,requests=2,success=True,elapsed_ms=10,degraded=False,
+                                     build=build,next_delay_s=3600,cli_peak_kib=100 if i==0 else None))
+                points.append(sample)
+            def simulate():
+                for filename,items in [(path,points),(health,cycles)]:
+                    filename.write_text("".join(json.dumps(row)+"\n" for row in items))
+                return report(path)
+            complete=simulate()
+            self.assertEqual(complete["verdict"],"complete")
+            self.assertEqual(complete["measured_browser_hours"],24)
+            self.assertEqual(complete["cli_measured_cycles"],1)
+            for row,key,value,reason in (
+                    (points[101],"ready",False,"not_ready"),(points[102],"late",None,"incomplete_probe"),
+                    (points[0],"expected",None,"invalid_pin"),(cycles[6],"pid",None,"incomplete_cycles"),
+                    (cycles[8],"rss_kib",0,"incomplete_cycles"),(cycles[6],"requests",0,"incomplete_cycles"),
+                    (cycles[6],"degraded",None,"incomplete_cycles"),
+                    (points[120],"browser_kib",None,"missing_browser_measurements"),
+                    (cycles[0],"cli_peak_kib",None,"resource_evidence")):
+                before=row[key]
+                row[key]=value
+                result=simulate()
+                self.assertEqual(result["verdict"],"review")
+                self.assertIn(reason,result["checks"])
+                row[key]=before
+            self.assertEqual(simulate()["verdict"],"complete")
+
 if __name__=="__main__": unittest.main()

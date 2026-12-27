@@ -632,7 +632,15 @@ impl App {
                         val(&h["min_rss_kib"]),
                         val(&h["max_rss_kib"])
                     ),
+                    format!(
+                        "滚动 24h · CLI 峰值 {} KiB   已测 {} 轮   采集耗时 P95 {} ms   降级 {}",
+                        val(&h["cli_peak_kib"]),
+                        val(&h["cli_measured_cycles"]),
+                        val(&h["elapsed_p95_ms"]),
+                        val(&h["degraded"])
+                    ),
                     format!("预计下次采集 {}", when(&d["due"])),
+                    "── 独立采样窗口 · 与滚动统计分开核对".into(),
                 ];
                 p.detail.extend(self.coverage.clone());
                 p.detail.push(

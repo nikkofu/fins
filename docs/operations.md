@@ -95,6 +95,12 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 
 只读 `--report` 不能与 `--sync` 或 `--ac-only` 共用。若已选择公开汇总但 gh 暂不可用，托管器会重试。确认原采样器已退出，且使用同一窗口和原固定版本时，才可用 `python3 scripts/soak.py --window sample01 --expect "$build_id" --sync` 补发。未命名窗口可用 `python3 scripts/soak.py --sync`。补发核对本机和远端的 Issue 标记，已成功的报告不会重复发送。运行 `python3 tests/coverage_test.py` 可用合成时钟测试缺口、跨日与重启统计。
 
+### 如何判读独立窗口
+
+独立窗口额外核对在线响应的同步状态和到期信息、实际采集的 PID、RSS、请求量、降级标志、调度间隔，以及浏览器每个成功小时桶的内存样本。任一缺失会在 `checks` 中标出。页面可达但未同步的探测单独计为 `not_ready`。有真实模型子进程观测的采集轮数见 `cli_measured_cycles`。未观测到模型进程时无法确认该项，不为制造样本额外调用模型。
+
+`./start.sh tui health` 将滚动 24 小时的服务与 CLI 进程统计放在上方。下方命名窗口显示起止时间、应采与实际分钟数、浏览器和采样器内存、缺测条数和电源采样。两个时段不一定重合。采样器内存按实测分段列出，不回填未测条目。外接电源标志与临时断言进程存活次数均为离散采样，不能据此证明主机从未休眠。
+
 ## 版本与连续性复核
 
 `./start.sh version` 输出已编译的源码提交标识。构建时无法识别 Git 提交或编译输入尚未提交时，标为 unverified。输入包含 Rust 源码、Cargo 文件、构建脚本、网页、examples 目录、agents.example.toml 和 fins.example.toml。运行时私有配置不参与编译版本判断。提交号用于追溯源码，本身不证明运行配置、外部数据或工具链完全相同。单独执行 `python3 tests/build_test.py` 可在临时仓库核验已暂存、未暂存的改动及关联工作树。用 `python3 scripts/session.py status` 对照运行中的服务版本，编译新版不代表当前进程已更换。

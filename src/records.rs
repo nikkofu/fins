@@ -77,16 +77,56 @@ pub fn health() -> Result<V> {
             if v["at"]
                 .as_str()
                 .and_then(|s| s.parse::<Time>().ok())
-                .is_some_and(|x| x >= t - Duration::hours(24))
+                .is_some_and(|x| x >= t - Duration::hours(24) && x <= t)
             {
                 points.push(v)
             }
         }
     }
-    let rss = || points.iter().filter_map(|v| v["rss_kib"].as_u64());
-    Ok(
-        json!({"samples":points.len(),"first":points.first().map(|v|&v["at"]),"last":points.last().map(|v|&v["at"]),"failures":points.iter().filter(|v|v["success"]==false).count(),"requests":points.iter().filter_map(|v|v["requests"].as_u64()).sum::<u64>(),"min_rss_kib":rss().min(),"max_rss_kib":rss().max()}),
-    )
+    Ok(health_summary(&points))
+}
+fn health_summary(points: &[V]) -> V {
+    let rss = || {
+        points
+            .iter()
+            .filter_map(|v| v["rss_kib"].as_u64().filter(|n| *n > 0))
+    };
+    let cli = || {
+        points
+            .iter()
+            .filter_map(|v| v["cli_peak_kib"].as_u64().filter(|n| *n > 0))
+    };
+    let mut samples = points
+        .iter()
+        .filter_map(|v| v["elapsed_ms"].as_u64())
+        .collect::<Vec<_>>();
+    samples.sort_unstable();
+    let p95 = (samples.len() * 95)
+        .div_ceil(100)
+        .checked_sub(1)
+        .and_then(|i| samples.get(i));
+    json!({"samples":points.len(),"first":points.first().map(|v|&v["at"]),
+          "last":points.last().map(|v|&v["at"]),
+          "failures":points.iter().filter(|v|v["success"]==false).count(),
+          "degraded":points.iter().filter(|v|v["degraded"]==true).count(),
+          "requests":points.iter().filter_map(|v|v["requests"].as_u64()).fold(0_u64,u64::saturating_add),
+          "min_rss_kib":rss().min(),"max_rss_kib":rss().max(),"missing_rss":points.len()-rss().count(),
+          "cli_peak_kib":cli().max(),"cli_measured_cycles":cli().count(),"elapsed_p95_ms":p95})
+}
+
+#[test]
+fn unmeasured_memory_is_not_zero() {
+    let empty = health_summary(&[]);
+    assert!(empty["cli_peak_kib"].is_null() && empty["elapsed_p95_ms"].is_null());
+    let v = health_summary(&[
+        json!({"elapsed_ms":4,"rss_kib":500,"cli_peak_kib":920,"degraded":true}),
+        json!({"elapsed_ms":24,"rss_kib":null,"cli_peak_kib":null}),
+    ]);
+    assert_eq!(v["missing_rss"], 1);
+    assert_eq!(v["cli_peak_kib"], 920);
+    assert_eq!(v["cli_measured_cycles"], 1);
+    assert_eq!(v["degraded"], 1);
+    assert_eq!(v["elapsed_p95_ms"], 24);
 }
 
 /// Inspect confirmed closing observations without using today's screening parameters.

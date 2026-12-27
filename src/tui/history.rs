@@ -69,18 +69,35 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
     let mut mock = BTreeSet::new();
     let mut chrome = BTreeSet::new();
     let mut interval = 0.;
+    let mut not_ready = 0;
+    let mut reversals = 0;
+    let mut probes = 0u64;
+    let mut observed = 0u64;
+    let mut sampler_peak = None::<u64>;
+    let mut browser_peak = None::<u64>;
+    let mut browser_measured = BTreeSet::new();
+    let mut power = (0, 0, 0);
+    let mut named = false;
     for raw in std::io::BufReader::new(src).lines() {
         let Some(point) = raw.ok().and_then(|s| serde_json::from_str::<V>(&s).ok()) else {
             invalid += 1;
             continue;
         };
-        let Some(at) = point["at"].as_f64() else {
+        let Some(at) = point["at"]
+            .as_f64()
+            .filter(|x| *x >= 0. && point["online"].is_boolean())
+        else {
             invalid += 1;
             continue;
         };
+        probes += 1;
+        named |= point.get("expected").is_some();
         let start = *first.get_or_insert(at);
         let elapsed = at - start;
         if let Some(time) = last {
+            if at < time {
+                reversals += 1;
+            }
             interval = f64::max(interval, at - time)
         }
         last = Some(at);
@@ -90,11 +107,34 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
                 mock.insert((elapsed / 3600.) as u64);
             }
             if point["browser_ok"] == true {
-                chrome.insert((elapsed / 3600.) as u64);
+                let slot = (elapsed / 3600.) as u64;
+                chrome.insert(slot);
+                if let Some(rss) = point["browser_kib"].as_u64().filter(|v| *v > 0) {
+                    browser_measured.insert(slot);
+                    browser_peak = Some(browser_peak.unwrap_or(0).max(rss));
+                }
             }
         }
         if point["online"] == false {
             offline += 1
+        } else if point["ready"] == false {
+            not_ready += 1;
+        }
+        if point["sampler_pid"].as_u64().is_some_and(|n| n > 0)
+            && let Some(rss) = point["sampler_kib"].as_u64().filter(|n| *n > 0)
+        {
+            observed += 1;
+            sampler_peak = Some(sampler_peak.unwrap_or(0).max(rss));
+        }
+        match point["power"].as_str() {
+            Some("ac") => {
+                power.0 += 1;
+                if point["ac_guard"] == true {
+                    power.2 += 1;
+                }
+            }
+            Some("battery") => power.1 += 1,
+            _ => (),
         }
         if point["late"] == true {
             overdue += 1
@@ -119,13 +159,13 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
     } else {
         "采样中"
     };
-    vec![
+    let mut lines = vec![
         format!(
             "{name}   {state}    最近 {}",
             when(&json!((last * 1000.) as i64))
         ),
         format!(
-            "分钟 {}    缺口 {missing}    最长间隔 {interval:.0}s",
+            "分钟 {}   应采 {expected}   缺口 {missing}   最长间隔 {interval:.0}s",
             meter(available.len() as u64, Some(1440))
         ),
         format!(
@@ -133,7 +173,34 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
             chrome.len(),
             mock.len()
         ),
-    ]
+    ];
+    if named {
+        let mib = |value: Option<u64>| {
+            value
+                .map(|x| format!("{:.1} MiB", x as f64 / 1024.))
+                .unwrap_or("未测".into())
+        };
+        lines.extend([
+            format!(
+                "起点 {}   预计结束 {}   未同步 {not_ready}   回拨 {reversals}",
+                when(&json!((first * 1000.) as i64)),
+                when(&json!(((first + 86400.) * 1000.) as i64))
+            ),
+            format!(
+                "采样器峰值 {}   内存缺测 {} 条   浏览器峰值 {}   已测 {}/{} 小时桶",
+                mib(sampler_peak),
+                probes - observed,
+                mib(browser_peak),
+                browser_measured.len(),
+                chrome.len()
+            ),
+            format!(
+                "电源采样   外接 {}   电池 {}   外接且断言进程存活 {}",
+                power.0, power.1, power.2
+            ),
+        ]);
+    }
+    lines
 }
 
 impl App {

@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (state/"supplement-daily.json").write_text(json.dumps(dict(data={symbol:backup})))
     (state/"supplement-daily-status.json").write_text(json.dumps({symbol:dict(checked=clock.isoformat(),retained=True)}))
     (state/"session-info.json").write_text(json.dumps({"window":"test","pin":"123456789012"}))
-    (state/"window-test.jsonl").write_text(json.dumps({"online":True,"at":time.time()})+"\n")
+    (state/"window-test.jsonl").write_text(json.dumps({"online":True,"at":time.time(),"expected":"123456789012","ready":False,"late":False,"power":"ac","ac_guard":True})+"\n")
     (state/"validation.json").write_text(json.dumps(dict(train=dict(audit=[]),holdout=dict(excluded=[dict(signal="20250101",symbol="X",reason="entry_missing")]))))
     data=subprocess.check_output([binary,"usage"],cwd=tmp)
     assert json.loads(data)["unknown_receipts"]==1 and b"PRIVATE" not in data
@@ -82,6 +82,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"\r","Enter 查看历史验证")
         check(b"8","收盘证据")
         check(b"7","test   采样中")
+        check(b"8","收盘证据")
+        check(b"7","内存缺测 1 条")
         check(b"9","当前空仓")
         check(b"\r","暂无记录")
         assert not (state/"paper.json").exists()

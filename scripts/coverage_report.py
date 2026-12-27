@@ -22,6 +22,10 @@ def number(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def positive(value):
+    return type(value) is int and value>0
+
+
 def points(path):
     if not path.exists():
         return [], 0
@@ -146,11 +150,31 @@ def report(log, *, recovery=False):
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
     expected_build=samples[0].get("expected")
+    named=log.name.startswith("window-") or any("expected" in p for p in samples)
+    # A health response can be an old cache. Keep online, ready, deadline
+    # and resource observations separate, even when every minute was logged.
+    if named:
+        stats["not_ready"]=sum(p["online"] and p.get("ready") is False for p in samples)
+        stats["incomplete_probe"]=sum(p["online"] and
+            (type(p.get("ready")) is not bool or type(p.get("late")) is not bool)
+            for p in samples)
+        stats["incomplete_cycles"]=sum(
+            not all(positive(r.get(k)) for k in ("pid","rss_kib","requests","next_delay_s"))
+            or type(r.get("degraded")) is not bool for r in runs)
+        stats["measured_browser_hours"]=len({int((p["at"]-anchor)//3600) for p in samples
+            if start<=p["at"]<anchor+DAY and p.get("browser_ok") is True and positive(p.get("browser_kib"))})
+        stats["cli_measured_cycles"]=sum(positive(r.get("cli_peak_kib")) for r in runs)
+        stats["missing_browser_measurements"]=stats["browser_hours"]-stats["measured_browser_hours"]
+        for key in ("not_ready","incomplete_probe","incomplete_cycles","missing_browser_measurements"):
+            if stats[key]:issues.append(key)
+        if not valid_build(expected_build) or len(expected_build)!=12:
+            issues.append("invalid_pin")
+
     monitors=[]
     for sample in samples:
         pid=sample.get("sampler_pid")
         rss=sample.get("sampler_kib")
-        if number(pid) and number(rss):
+        if positive(pid) and positive(rss):
             if not monitors or monitors[-1][0]!=pid:
                 monitors.append((pid,[]))
             monitors[-1][1].append(rss)
@@ -164,10 +188,10 @@ def report(log, *, recovery=False):
         stats["guard_samples"]=sum(p.get("ac_guard") is True for p in samples)
         if any(p.get("expected")!=expected_build or p.get("build")!=expected_build for p in samples):
             issues.append("unexpected_version")
-    if recovery or valid_build(expected_build):
+    if recovery or named:
         stats["unpinned_tests"]=sum(("mock_ok" in p or "browser_ok" in p)
-                            and p.get("check_build")!=samples[0]["build"] for p in samples)
-        if stats["unpinned_tests"] or any(p.get("build")!=samples[0]["build"] for p in samples):
+                            and p.get("check_build")!=samples[0].get("build") for p in samples)
+        if stats["unpinned_tests"] or any(p.get("build")!=samples[0].get("build") for p in samples):
             issues.append("unpinned_checks")
         if stats["max_gap_s"]>120:
             issues.append("probe_gap")
@@ -179,7 +203,8 @@ def report(log, *, recovery=False):
         issues.append("timing_review")
     if stats["browser_hours"]<24 or stats["mock_hours"]<24:
         issues.append("hourly_coverage")
-    if not runs or not stats["segment_delta_kib"] or not stats["browser_peak_kib"] or not stats["cli_peak_kib"]:
+    if (not runs or not stats["segment_delta_kib"] or not stats["browser_peak_kib"]
+            or not stats["cli_peak_kib"] or (named and not stats["cli_measured_cycles"])):
         issues.append("resource_evidence")
     stats["verdict"] = "pending" if done is None else "review" if issues else "complete"
     stats["checks"] = issues
