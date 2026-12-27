@@ -246,17 +246,28 @@ def named_window(path,expected,ac):
 
 def main():
     parser=argparse.ArgumentParser()
-    for key in ("report","sync","release","recovery","ac-only"):
+    for key in ("report","sync","release","recovery","ac-only","audit"):
         parser.add_argument("--"+key,action="store_true")
     parser.add_argument("--window")
     parser.add_argument("--expect")
     args=parser.parse_args()
+    if args.audit and (not args.report or not args.window or args.sync):
+        parser.error("--audit 仅适用于本机 --report --window，不允许发布")
     if args.window is not None:
         if not args.window.isascii() or not args.window.isalnum() or len(args.window)>30:
             parser.error("窗口 ID 必须为 1 至 30 位字母数字")
         path=root/f"window-{args.window}.jsonl"
         if args.report:
-            print(json.dumps(report(path),indent=2))
+            result=report(path)
+            if args.audit:
+                from usage_window import report_usage
+                samples,_=points(path)
+                if not samples:
+                    raise SystemExit("没有本机窗口样本")
+                start=samples[0]["at"]
+                end=min(start+DAY,max(start,samples[-1]["at"]))
+                result["local_usage"]=report_usage(path.parent,start,end)
+            print(json.dumps(result,indent=2))
             return
         if not valid_build(args.expect) or len(args.expect)!=12:
             parser.error("--window 需要显式 --expect 12 位提交号")

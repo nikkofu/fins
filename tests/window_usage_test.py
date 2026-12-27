@@ -1,0 +1,55 @@
+import datetime as dt
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+from usage_window import SH,report_usage
+
+
+class UsageWindow(unittest.TestCase):
+    def test_boundary_and_unknowns(self):
+        mid=int(dt.datetime(2026,1,1,tzinfo=SH).timestamp())
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def event(at,start,**kwargs):
+                return dict(role="private",result=dict(at=at,started=start,input="private",
+                            answer="private",provider="private",**kwargs))
+            prev=dict(calls=4,history=[
+                event(mid-11,mid-12),event(mid-5,mid-10),
+                event(mid+3,mid-2,ok=True,usage=dict(input=4,cached=2,output=1,total=5)),
+                event(mid+1,None)])
+            today=dict(calls=4,history=[
+                event(mid+2,mid+1,ok=False,reserved_tokens=11),
+                event(mid+11,mid+3,ok=True,reserved_tokens=3,usage=dict(input=4,output=1,total=5)),
+                event(mid+13,mid+12)],pending={"4":dict(started=mid+6,reserved_tokens=15)})
+            (root/"20251231-agents.json").write_text(json.dumps(prev))
+            (root/"20260101-agents.json").write_text(json.dumps(today))
+            r=report_usage(root,mid-9.2,mid+10.8)
+            self.assertNotIn("private",json.dumps(r))
+            self.assertFalse(r["attribution_complete"])
+            a,b=r["days"]
+            self.assertEqual([a["before"],a["boundary"],a["unassigned"],b["after"]],[1,1,1,1])
+            self.assertEqual(a["token_total"],5)
+            self.assertIsNone(b["token_total"])
+            t=r["totals"]
+            self.assertEqual([t["attempts"],t["completed"],t["failed"],t["unfinished"]],[4,2,1,2])
+            self.assertEqual(t["reserved_at_end"],29)
+            self.assertEqual(t["unknown"],3)
+            self.assertEqual(t["token_total"],5)
+            self.assertEqual(t["cache_reads"],2)
+
+    def test_invalid_does_not_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"19700101-agents.json").write_text('{"secret":"PRIVATE"}')
+            r=report_usage(root,1,100)
+            self.assertNotIn("PRIVATE",json.dumps(r))
+            self.assertFalse(r["attribution_complete"])
+            self.assertEqual(r["days"][0]["state"],"invalid")
+            with self.assertRaises(ValueError):
+                report_usage(root,0,86401)
+
+
+if __name__=="__main__":unittest.main()
