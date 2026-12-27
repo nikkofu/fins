@@ -91,6 +91,9 @@ pub fn health() -> Result<V> {
 
 /// Inspect confirmed closing observations without using today's screening parameters.
 pub fn close(requested: Option<&str>) -> Result<V> {
+    lookup_close(requested)?.ok_or_else(|| "没有已确认的收盘证据".into())
+}
+pub fn lookup_close(requested: Option<&str>) -> Result<Option<V>> {
     use std::io::BufRead;
     let mut dates = vec![];
     if let Some(day) = requested {
@@ -130,10 +133,11 @@ pub fn close(requested: Option<&str>) -> Result<V> {
                 return Err("收盘存档异常".into());
             }
             snapshot["origin"] = json!("收盘存档");
-            return Ok(snapshot);
+            return Ok(Some(snapshot));
         }
         let path = format!("state/{day}.jsonl");
-        if let Ok(file) = fs::File::open(path) {
+        if std::path::Path::new(&path).try_exists()? {
+            let file = fs::File::open(&path)?;
             let mut latest = None;
             for row in std::io::BufReader::new(file).lines() {
                 let item: V = serde_json::from_str(&row?)?;
@@ -144,9 +148,9 @@ pub fn close(requested: Option<&str>) -> Result<V> {
             if let Some(mut record) = latest {
                 record["origin"] = json!("采集日志中的最后一次确认");
                 record["captured"] = record["time"].take();
-                return Ok(record);
+                return Ok(Some(record));
             }
         }
     }
-    Err("没有已确认的收盘证据".into())
+    Ok(None)
 }

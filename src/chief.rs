@@ -104,8 +104,11 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
     };
     let v = &d["validation"];
     if let Some(excess) = v["excess"].as_f64() {
+        if !counter.ends_with('。') {
+            counter.push('。')
+        }
         counter += &format!(
-            "。截至 {} 的留出段共 {} 笔，平均相对基准 {excess:+.3} 个百分点，存在选样与成交偏差",
+            "截至 {} 的留出段共 {} 笔，平均相对基准 {excess:+.3} 个百分点，存在选样与成交偏差",
             clean(&v["asof"]),
             v["matched"]
         )
@@ -119,6 +122,9 @@ pub fn plan(d: &V, t: Time, previous: &V) -> V {
 pub fn record(d: &V) -> Result<V> {
     let t = now();
     let mut event = plan(d, t, &prior()?);
+    event["due_review"] =
+        followup::due(t).unwrap_or_else(|_| json!({"phase":"跟踪证据不完整","outcomes":[]}));
+
     let path = format!("state/{}-chief.jsonl", date(t));
     if std::path::Path::new(&path).exists()
         && let Some(line) = std::io::BufReader::new(fs::File::open(&path)?)

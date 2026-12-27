@@ -180,6 +180,13 @@ impl App {
                     vec![json!({"type":"异常","error":"本地记录读取失败，请核验采集日志"})]
                 });
                 self.closing = records::close(Some(&self.day)).unwrap_or_default();
+                if !self.closing.is_null() {
+                    let mut item = followup::from_close(&self.closing, now())
+                        .unwrap_or_else(|_| json!({"phase":"跟踪证据不完整"}));
+                    item["type"] = json!("隔日复核");
+                    item["at"] = self.closing["captured"].clone();
+                    self.history.insert(0, item);
+                }
             }
             8 => {
                 self.account =
@@ -213,6 +220,34 @@ impl App {
             let kind = clean(&e["type"]);
             let mut lines = vec![];
             let (label, color) = match kind.as_str() {
+                "隔日复核" => {
+                    lines.push(format!(
+                        "目标 {} · {} · 需核对 {} 项",
+                        val(&e["target_day"]),
+                        val(&e["phase"]),
+                        val(&e["discrepancies"])
+                    ));
+                    for row in rows(&e["outcomes"]) {
+                        lines.push(format!(
+                            "{}   轮询 {} · 日线 {}   采样 {} 次",
+                            clean(&row["symbol"]),
+                            clean(&row["observed"]),
+                            clean(&row["daily"]),
+                            val(&row["samples"])
+                        ));
+                        if row["conflict"] == true {
+                            lines.push("证据冲突 · 请查原始快照和价格口径".into())
+                        }
+                        if row["sampling_gap"] == true {
+                            lines.push("日线越界，轮询可能漏采".into())
+                        }
+                    }
+                    lines.push("仅核验观察记录，不能据此确定成交或双向越界先后。".into());
+                    (
+                        format!("{}  {}", val(&e["target_day"]), val(&e["phase"])),
+                        TEAL,
+                    )
+                }
                 "采集" => {
                     lines.extend(rows(&e["reasons"]).iter().map(val));
                     for row in rows(&e["screens"]) {

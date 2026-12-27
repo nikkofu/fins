@@ -6,6 +6,7 @@ mod chief;
 mod desk;
 mod diagnostics;
 mod flows;
+mod followup;
 mod live;
 mod paper;
 mod provider;
@@ -382,6 +383,9 @@ fn main() -> Result<()> {
     if matches!(mode.as_str(), "usage" | "tui") {
         return tui::launch(&mode);
     }
+    if mode == "followup" {
+        return followup::cli();
+    }
     if mode == "validate" {
         return validation::run();
     }
@@ -518,7 +522,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | validate | flows | usage | tui | doctor"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | followup | validate | flows | usage | tui | doctor"
                     .into(),
             );
         }

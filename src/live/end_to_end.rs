@@ -177,6 +177,11 @@ fn exercise() -> Result<()> {
     assert_eq!(recovered["tracking"][0]["status"], "突破");
     assert!(recovered["agents"]["error"].is_null());
     assert!(tui::test_page(recovered, 5).contains("跟踪"));
+    let due = followup::due(next)?;
+    assert_eq!(due["source_day"], "20261225");
+    assert_eq!(due["target_day"], "20261228");
+    assert_eq!(due["outcomes"][0]["observed"], "观察到突破");
+    assert!(followup::due(next - Duration::days(1))?.is_null());
     let end = next + Duration::hours(6);
     process_snapshot(&c, demo(&c, end), end)?;
     publish(&feed, &c, "已同步", 300);

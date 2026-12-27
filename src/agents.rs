@@ -534,6 +534,30 @@ fn dispatch_if(s: &Settings, d: &V, display: &impl Fn(V), valid: &impl Fn() -> b
         if name == "risk" {
             note = format!("{}。{}。{}", mission["context"], mission["counter"], note)
         }
+        if name == "review" {
+            let due = &mission["due_review"];
+            if due.is_null() {
+                note = "未匹配到目标为今天的已确认计划".into();
+                ready = false;
+            } else {
+                note += &format!(
+                    " · 对应 {} 的收盘计划，{}，需复核 {} 项",
+                    clean(&due["source_day"]),
+                    clean(&due["phase"]),
+                    due["discrepancies"]
+                );
+                if rows(&due["outcomes"]).is_empty()
+                    || rows(&due["outcomes"]).iter().any(|v| {
+                        matches!(
+                            v["observed"].as_str(),
+                            Some("跟踪与计划不匹配" | "越界证据无效")
+                        )
+                    })
+                {
+                    ready = false;
+                }
+            }
+        }
         if name == "review" && !mission["previous"].is_null() {
             note += &format!(
                 " · 历史 {} {}，仅作复盘，不作为当前信号",
