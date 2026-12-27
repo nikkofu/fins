@@ -87,6 +87,10 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"9","当前空仓")
         check(b"\r","暂无记录")
         assert not (state/"paper.json").exists()
+        (state/"paper.json").write_text(json.dumps(dict(cash_cents=42,positions={},fills=[])))
+        damaged=(state/"paper.json").read_bytes()
+        check(b"9","账本损坏，不展示模拟金额")
+        assert (state/"paper.json").read_bytes()==damaged
         check(b"5","12345.67")
         check(b"/601398\r","1 / 3")
         check(b"\x1b","详情   1 / 3")

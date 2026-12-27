@@ -438,7 +438,24 @@ impl App {
                     p.detail.push(format!(
                         "{}   单价 {price:.2} 元   {qty} 股",
                         val(&x["time"])
-                    ))
+                    ));
+                    let proof = &x["evidence"];
+                    if self.demo_time.is_some() {
+                        p.detail.push("演示记录 · 不进入模拟账本".into());
+                    } else if proof.is_object() {
+                        p.detail.push(format!(
+                            "扶摇 · 逐股 {}   整批 {}",
+                            when(&proof["quote"]["asof"]),
+                            when(&proof["batch"])
+                        ));
+                        p.detail.push(format!(
+                            "采集 {}   记账版本 {}",
+                            val(&proof["captured"]),
+                            val(&proof["build"])
+                        ));
+                    } else {
+                        p.detail.push("旧记录无报价依据 · 只核对现金与持仓".into());
+                    }
                 }
             }
         } else {

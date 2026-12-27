@@ -33,7 +33,7 @@ cargo build --release --locked
 |查看指定日期证据| `./start.sh tui history 20261225` |
 |查看最近确认的收盘计划| `./start.sh close` |
 |比较次日轮询记录与历史日线| `./start.sh followup` |
-|查看模拟持仓及成交| `./start.sh tui paper` |
+|查看模拟持仓及成交| `./start.sh tui paper`，只读核对用 `./start.sh paper audit` |
 |诊断服务与客户端版本| `./start.sh doctor` |
 
 终端中按 **1–9** 切页，↑ ↓ 选择，? 查看帮助，q 退出。仅查看本地缓存可加 `--offline`。需要脚本输出时用 `./start.sh usage --json`。前台采集用 Ctrl+C 停止，退出 TUI 不影响后台进程。

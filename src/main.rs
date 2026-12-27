@@ -51,14 +51,17 @@ struct Config {
 fn config() -> Result<Config> {
     checked_config(toml::from_str(&fs::read_to_string("fins.toml")?)?)
 }
+fn valid_symbol(s: &str) -> bool {
+    s.len() == 9
+        && s.bytes().take(6).all(|b| b.is_ascii_digit())
+        && matches!(&s[6..], ".SH" | ".SZ" | ".BJ")
+}
 fn checked_config(c: Config) -> Result<Config> {
     if !(1..=20).contains(&c.symbols.len())
-        || c.symbols.iter().enumerate().any(|(i, s)| {
-            c.symbols[..i].contains(s)
-                || s.len() != 9
-                || !s.bytes().take(6).all(|b| b.is_ascii_digit())
-                || !matches!(&s[6..], ".SH" | ".SZ" | ".BJ")
-        })
+        || c.symbols
+            .iter()
+            .enumerate()
+            .any(|(i, s)| c.symbols[..i].contains(s) || !valid_symbol(s))
         || !(60..=86400).contains(&c.interval_seconds)
         || !(0.0..=1.).contains(&c.min_breadth)
         || !c.min_gain.is_finite()
