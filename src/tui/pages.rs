@@ -690,7 +690,7 @@ impl App {
                 p.detail.extend(self.coverage.clone());
                 p.detail.extend(records::requests::lines(h));
                 p.detail.push(
-                    "样本进度不代表验收通过。用 scripts/soak.py --report 查看完整核验。".into(),
+                    "样本进度不代表验收通过。用 ./start.sh acceptance 查看命名窗口核验。".into(),
                 );
             }
         }

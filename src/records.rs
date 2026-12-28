@@ -64,27 +64,89 @@ pub fn recent(role: Option<&str>) -> Result<Vec<V>> {
     }
     Ok(out)
 }
-pub fn health() -> Result<V> {
+fn visit_health(start: f64, end: f64, mut visit: impl FnMut(f64, V)) -> Result<()> {
     use std::io::BufRead;
-    let mut points = vec![];
-    let t = now();
-    for n in [1, 0] {
-        let path = format!("state/{}-health.jsonl", date(t - Duration::days(n)));
-        if !std::path::Path::new(&path).exists() {
-            continue;
-        }
+    if !(0.0..=86400.0).contains(&(end - start)) {
+        return Err("采集窗口时间无效".into());
+    }
+    let local_day = |at: f64| -> Result<String> {
+        let time = DateTime::from_timestamp(at.floor() as i64, 0).ok_or("时间无效")?;
+        Ok(date(time.with_timezone(now().offset())))
+    };
+    let days = std::collections::BTreeSet::from([local_day(start)?, local_day(end)?]);
+    for day in days {
+        let path = format!("state/{day}-health.jsonl");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+            Ok(m) if !m.is_file() || m.len() > 32 * 1024 * 1024 => {
+                return Err("采集记录异常".into());
+            }
+            _ => (),
+        };
         for line in std::io::BufReader::new(fs::File::open(path)?).lines() {
-            let v: V = serde_json::from_str(&line?)?;
-            if v["at"]
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let v: V = serde_json::from_str(&line)?;
+            let at = v["at"]
                 .as_str()
                 .and_then(|s| s.parse::<Time>().ok())
-                .is_some_and(|x| x >= t - Duration::hours(24) && x <= t)
-            {
-                points.push(v)
+                .ok_or("采集时点无效")?
+                .timestamp_micros() as f64
+                / 1_000_000.;
+            if at >= start && at <= end {
+                visit(at, v)
             }
         }
     }
+    Ok(())
+}
+pub fn health() -> Result<V> {
+    let mut points = vec![];
+    let end = now().timestamp_micros() as f64 / 1_000_000.;
+    visit_health(end - 86400., end, |_, row| points.push(row))?;
     Ok(health_summary(&points))
+}
+
+/// The same observation bounds as the named Python report, including the
+/// first endpoint and excluding service activity after the window.
+pub(crate) fn window_cycles(start: f64, last: f64) -> Result<String> {
+    let (mut count, mut failed, mut degraded, mut incidents) = (0, 0, 0, 0);
+    let (mut active, mut incomplete) = (false, false);
+    let mut previous = start;
+    visit_health(start, last.min(start + 86400.), |stamp, row| {
+        let (Some(ok), Some(partial), Some(_)) = (
+            row["success"].as_bool(),
+            row["degraded"].as_bool(),
+            row["requests"].as_u64(),
+        ) else {
+            incomplete = true;
+            return;
+        };
+        if stamp < previous {
+            incomplete = true;
+        }
+        previous = stamp;
+        count += 1;
+        failed += i32::from(!ok);
+        degraded += i32::from(partial);
+        let bad = !ok || partial;
+        incidents += i32::from(bad && !active);
+        active = bad;
+    })?;
+    if incomplete {
+        return Err("采集记录不完整".into());
+    }
+    if count == 0 {
+        return Ok("真实采集  暂无窗口内的完成记录".into());
+    }
+    let pending = i32::from(active);
+    Ok(format!(
+        "真实采集 {count} 轮   失败 {failed}   降级 {degraded}   异常 {incidents} 段   已见恢复 {}   未见恢复 {pending}",
+        incidents - pending
+    ))
 }
 fn health_summary(points: &[V]) -> V {
     let rss = || {

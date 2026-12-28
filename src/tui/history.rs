@@ -199,6 +199,8 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
             format!("实测覆盖 {:.1}%   {eta}", available.len() as f64 / 14.4),
         );
         lines.extend([
+            records::window_cycles(first, last)
+                .unwrap_or_else(|_| "真实采集  记录异常，无法核对".to_owned()),
             format!(
                 "起点 {}   预计结束 {}   未同步 {not_ready}   回拨 {reversals}",
                 when(&json!((first * 1000.) as i64)),

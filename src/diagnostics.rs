@@ -191,7 +191,17 @@ fn service_status(feed: &V, t: Time) -> Vec<String> {
     let mode = if overdue {
         "采集超期，请检查服务"
     } else if !healthy {
-        "数据降级或启动中"
+        // Only use locally defined labels. A failed request can include an
+        // arbitrary error message, which must not appear in a status report.
+        match feed["status"].as_str() {
+            Some("日历未确认 · 暂停价格推理") => "日历未确认，暂停价格推理",
+            Some("日线更新失败 · 使用缓存") => "日线更新失败，沿用缓存",
+            Some("资讯或热榜缺失 · 数据不完整") => "资讯或热榜缺失",
+            Some("市场统计失败 · 保留缓存") => "市场统计失败，沿用缓存",
+            Some(s) if s.starts_with("采集失败") => "本轮采集失败，仅显示缓存",
+            Some(s) if s.starts_with("启动中") => "正在核验缓存",
+            _ => "数据降级或启动中",
+        }
     } else if t >= due {
         "已到采集时间，等待本轮结果"
     } else {
@@ -260,11 +270,11 @@ pub fn status() -> Result<()> {
     let state = if sampler { "运行中" } else { "未运行" };
     outln!("采样   {state}");
     let details = tui::active_window(build.as_deref());
-    for line in details.iter().take(5) {
+    for line in details.iter().take(6) {
         outln!("       {line}");
     }
     if details.len() > 1 {
-        outln!("详情   ./start.sh tui health    最终结论以整窗报告为准");
+        outln!("详情   ./start.sh tui health    整窗核对   ./start.sh acceptance");
     }
     Ok(())
 }
@@ -282,6 +292,11 @@ fn status_separates_idle_closed_and_stale() {
     assert!(expired.contains("采集超期") && !expired.contains("模型运行"));
     v["agents"]["captured"] = json!("previous");
     assert!(service_status(&v, t).join(" ").contains("暂无可核对"));
+    v["status"] = json!("日历未确认 · 暂停价格推理");
+    assert!(service_status(&v, t).join(" ").contains("日历未确认"));
+    v["status"] = json!("采集失败 · PRIVATE");
+    let failed = service_status(&v, t).join(" ");
+    assert!(failed.contains("仅显示缓存") && !failed.contains("PRIVATE"));
 }
 
 #[test]

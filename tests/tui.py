@@ -59,13 +59,14 @@ with tempfile.TemporaryDirectory() as tmp:
     resize(138,28)
     def check(key,expected):
         if key: os.write(master,key)
+        terms=(expected,) if isinstance(expected,str) else expected
         seen=b""
         end=time.monotonic()+5
         while time.monotonic()<end:
             if select.select([master],[],[],.2)[0]:
                 seen+=os.read(master,65536)
                 assert b"PRIVATE" not in seen
-                if expected.encode() in seen:return
+                if all(term.encode() in seen for term in terms):return
         raise AssertionError(expected)
     proc=subprocess.Popen([binary,"usage","--offline"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
                           env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
@@ -85,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (state/"validation.json").write_text(json.dumps({"experiment":"20261225-1234567","method":"gap-open-paired-v1"}))
         check(b"\r","报告与归档无法核对")
         check(b"8","收盘证据")
-        check(b"7","test   采样中")
+        check(b"7",("test   采样中","真实采集  暂无窗口内的完成记录"))
         check(b"8","收盘证据")
         check(b"7","内存缺测 1 条")
         check(b"9","当前空仓")
