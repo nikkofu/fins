@@ -5,3 +5,5 @@ max_gain = 4.0
 min_breadth = 0.5
 interval_seconds = 300
 auto_review = false
+# 可选。仅日历和逐股行情共享一次网络错误重试，会增加请求次数。
+retry_transient = false

@@ -71,6 +71,7 @@ impl App {
             min_breadth: 0.5,
             interval_seconds: 300,
             auto_review: false,
+            retry_transient: false,
         };
         let mut raw = demo(&c, t);
         for (i, (price, gain)) in [(10.90, 2.0), (20.82, 0.8), (30.22, -1.2)]

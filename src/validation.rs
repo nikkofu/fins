@@ -262,6 +262,7 @@ fn verified_bundle(id: &str) -> Result<(V, V)> {
         min_breadth: cached["min_breadth"].as_f64().ok_or("缺少上涨比例")?,
         interval_seconds: 300,
         auto_review: false,
+        retry_transient: false,
     })?;
     let mut report = calculate(
         &c,

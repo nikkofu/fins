@@ -311,7 +311,7 @@ pub fn run(c: &Config) -> Result<()> {
                 delay = retry.failed(
                     now(),
                     c.interval_seconds,
-                    e.to_string().contains("日额度耗尽"),
+                    market_api::daily_limit(e.as_ref()),
                 );
                 publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay);
             }
@@ -324,14 +324,19 @@ pub fn run(c: &Config) -> Result<()> {
                 let t = now();
                 let tag = format!("{}-{}-{}", date(t), t.hour() >= 15, c.symbols.join(","));
                 let mut status = "已同步";
+                let mut stop_requests = false;
                 if fs::read_to_string("state/history.tag").ok() != Some(tag.clone())
                     || !std::path::Path::new("state/history.json").exists()
                 {
                     pause(2);
-                    if desk::history(c).is_ok() {
-                        save("state/history.tag", &tag)?
-                    } else {
-                        status = "日线更新失败 · 使用缓存"
+                    match desk::history(c) {
+                        Ok(()) => save("state/history.tag", &tag)?,
+                        Err(e) => {
+                            status = "日线更新失败 · 使用缓存";
+                            stop_requests = e
+                                .downcast_ref::<records::requests::Issue>()
+                                .is_some_and(|x| x.stop_batch());
+                        }
                     }
                 }
                 let phase = clean(&snapshot["plan"]["phase"]);
@@ -340,7 +345,8 @@ pub fn run(c: &Config) -> Result<()> {
                 } else if rows(&snapshot["news"]).is_empty() || rows(&snapshot["hot"]).is_empty() {
                     status = "资讯或热榜缺失 · 数据不完整";
                 }
-                if snapshot["plan"]["open"] == true
+                if !stop_requests
+                    && snapshot["plan"]["open"] == true
                     && matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
                     && t.timestamp() - last_scan >= 3600
                     && timing.delay(0, 0) >= 180

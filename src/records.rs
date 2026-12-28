@@ -212,6 +212,7 @@ pub(crate) fn verify_close(close: &V, t: Time) -> Result<&'static str> {
         min_breadth: r["min_breadth"].as_f64().ok_or("缺少上涨比例")?,
         interval_seconds: 300,
         auto_review: false,
+        retry_transient: false,
     })?;
     let input = json!({"calendar":{"item":close["calendar"]},"quotes":close["quotes"]});
     let (_, replayed) = analyze(&c, &input, at)?;

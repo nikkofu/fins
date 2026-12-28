@@ -42,10 +42,23 @@ pub(crate) enum Issue {
     Size,
     Payload,
     Quota,
+    Rate,
+    Auth,
+    Permission,
+    NotReady,
     Provider,
     Network,
 }
 impl Issue {
+    pub fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::Dns | Self::Connect | Self::Timeout | Self::Transport
+        )
+    }
+    pub fn stop_batch(self) -> bool {
+        matches!(self, Self::Quota | Self::Rate | Self::Auth)
+    }
     pub fn curl(code: Option<i32>) -> Self {
         match code {
             Some(5 | 6) => Self::Dns,
@@ -68,11 +81,21 @@ impl Issue {
             Self::Client => "本机请求进程异常",
             Self::Payload => "响应格式异常",
             Self::Quota => "日额度耗尽",
+            Self::Rate => "行情来源限流，暂停本轮请求",
+            Self::Auth => "行情密钥缺失或无效",
+            Self::Permission => "当前接口权限不足",
+            Self::NotReady => "来源数据尚未就绪",
             Self::Provider => "接口返回异常",
             Self::Network => "网络请求失败",
         }
     }
 }
+impl std::fmt::Display for Issue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+impl std::error::Error for Issue {}
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +103,10 @@ struct Counts {
     attempts: u64,
     success: u64,
     failures: BTreeMap<Issue, u64>,
+    #[serde(default)]
+    retries: u64,
+    #[serde(default)]
+    retry_success: u64,
 }
 type Batch = BTreeMap<Source, Counts>;
 thread_local! {
@@ -98,6 +125,14 @@ pub(crate) fn record(path: &str, error: Option<Issue>) {
     });
 }
 
+pub(crate) fn retry(path: &str, success: bool) {
+    COUNTS.with_borrow_mut(|entries| {
+        let row = entries.entry(Source::classify(path)).or_default();
+        row.retries += 1;
+        row.retry_success += u64::from(success);
+    });
+}
+
 pub(super) fn take() -> V {
     COUNTS.with_borrow_mut(|rows| json!(std::mem::take(rows)))
 }
@@ -113,7 +148,8 @@ struct Totals {
 
 fn valid(batch: &Batch, total: &V) -> bool {
     let mut observed = 0u64;
-    for value in batch.values() {
+    let mut retried = false;
+    for (key, value) in batch {
         let actual = value
             .failures
             .values()
@@ -121,9 +157,18 @@ fn valid(batch: &Batch, total: &V) -> bool {
         if value.attempts == 0
             || actual != Some(value.attempts)
             || value.failures.values().any(|v| *v == 0)
+            || value.retries > 1
+            || value.retry_success > value.retries
+            || value.retry_success > value.success
+            || value.retries * 2 - value.retry_success > value.attempts - value.success
+            || (value.retries > 0
+                && (retried
+                    || !matches!(key, Source::Calendar | Source::Quotes)
+                    || !value.failures.keys().any(|issue| issue.transient())))
         {
             return false;
         }
+        retried |= value.retries > 0;
         let Some(next) = observed.checked_add(value.attempts) else {
             return false;
         };
@@ -153,6 +198,8 @@ pub(super) fn summary(rows: &[V]) -> V {
             let row = result.entry(source).or_default();
             row.counts.attempts += counts.attempts;
             row.counts.success += counts.success;
+            row.counts.retries += counts.retries;
+            row.counts.retry_success += counts.retry_success;
             let failed = !counts.failures.is_empty();
             row.failed_cycles += u64::from(failed);
             row.recovered_cycles += u64::from(row.last_failed && !failed);
@@ -193,6 +240,12 @@ pub(crate) fn lines(health: &V) -> Vec<String> {
         );
         if counts["last_failed"] == true {
             detail.push_str(" · 最近一次有失败");
+        }
+        if counts["retries"].as_u64().unwrap_or_default() > 0 {
+            detail += &format!(
+                " · 同轮重试成功 {}/{}",
+                counts["retry_success"], counts["retries"]
+            );
         }
         out.push(detail);
         for (key, n) in counts["failures"].as_object().into_iter().flatten() {
@@ -248,5 +301,33 @@ mod tests {
         ] {
             assert_eq!(Issue::curl(Some(code)), kind);
         }
+    }
+
+    #[test]
+    fn retry_is_included_in_attempt_totals_and_failure_history() {
+        take();
+        let route = "a-share/calendar/trading-days";
+        record(route, Some(Issue::Dns));
+        record(route, None);
+        retry(route, true);
+        let batch = take();
+        let mut bad = batch.clone();
+        bad["calendar"]["retry_success"] = json!(0);
+        let mut denied = batch.clone();
+        denied["calendar"]["failures"] = json!({"rate":1});
+        let mut duplicate = batch.clone();
+        duplicate["quotes"] = batch["calendar"].clone();
+        let result = summary(&[
+            json!({"requests":2,"by_source":batch}),
+            json!({"requests":2,"by_source":bad}),
+            json!({"requests":2,"by_source":denied}),
+            json!({"requests":4,"by_source":duplicate}),
+        ]);
+        assert_eq!(result["invalid_cycles"], 3);
+        let row = &result["sources"]["calendar"];
+        assert_eq!(row["attempts"], 2);
+        assert_eq!(row["retry_success"], 1);
+        assert_eq!(row["failed_cycles"], 1);
+        assert_eq!(row["failures"]["dns"], 1);
     }
 }

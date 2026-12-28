@@ -11,6 +11,8 @@ mod diagnostics;
 mod flows;
 mod followup;
 mod live;
+mod market_api;
+use market_api::{api_key, collect, fetch};
 mod paper;
 mod provider;
 mod records;
@@ -50,6 +52,8 @@ struct Config {
     interval_seconds: u64,
     #[serde(default)]
     auto_review: bool,
+    #[serde(default)]
+    retry_transient: bool,
 }
 fn config() -> Result<Config> {
     checked_config(toml::from_str(&fs::read_to_string("fins.toml")?)?)
@@ -74,127 +78,6 @@ fn checked_config(c: Config) -> Result<Config> {
         return Err("配置无效".into());
     }
     Ok(c)
-}
-fn fetch(path: &str, key: &str) -> Result<V> {
-    records::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut cause = records::requests::Issue::Client;
-    let reply = perform(path, key, &mut cause);
-    records::requests::record(path, reply.is_err().then_some(cause));
-    reply
-}
-fn perform(path: &str, key: &str, cause: &mut records::requests::Issue) -> Result<V> {
-    use records::requests::Issue;
-    let mut child = Command::new("/usr/bin/curl")
-        .env_remove("FUYAO_API_KEY")
-        .args([
-            "-q",
-            "-sS",
-            "--max-time",
-            if path.contains("snapshot?limit=") {
-                "45"
-            } else {
-                "15"
-            },
-            "--max-filesize",
-            "4194304",
-            "-H",
-            "@-",
-            &format!("https://fuyao.aicubes.cn/api/{path}"),
-        ])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    writeln!(child.stdin.take().unwrap(), "X-api-key: {key}")?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        *cause = Issue::curl(out.status.code());
-        return Err(cause.message().into());
-    }
-    *cause = Issue::Payload;
-    let v: V = serde_json::from_slice(&out.stdout).map_err(|_| Issue::Payload.message())?;
-    *cause = Issue::Provider;
-    match v["code"].as_i64() {
-        Some(0) => Ok(v["data"].clone()),
-        Some(4001)
-            if v["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("daily_limited") =>
-        {
-            *cause = Issue::Quota;
-            fs::write("state/quota", date(now()))?;
-            Err("日额度耗尽".into())
-        }
-        code => Err(format!("接口错误 {code:?}").into()),
-    }
-}
-fn api_key(t: Time) -> Result<String> {
-    let key = env::var("FUYAO_API_KEY").map_err(|_| "请设置 FUYAO_API_KEY")?;
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("密钥格式错误".into());
-    }
-    let day = date(t);
-    if fs::read_to_string("state/quota").ok() == Some(day.clone()) {
-        return Err("日额度耗尽".into());
-    }
-    Ok(key)
-}
-fn collect(c: &Config, t: Time) -> Result<V> {
-    let key = api_key(t)?;
-    let day = date(t);
-    let mut data = json!({});
-    for (i, (name, path)) in [
-        (
-            "calendar",
-            format!(
-                "a-share/calendar/trading-days?start_date={day}&end_date={}",
-                date(t + Duration::days(21))
-            ),
-        ),
-        (
-            "hot",
-            "a-share/special-data/hot-stock-list?period=day".into(),
-        ),
-        ("news", "news/flash/list?tag_id=21103&seq=0".into()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if i > 0 {
-            pause(2)
-        }
-        data[name] = match fetch(&path, &key) {
-            Ok(v) => v,
-            Err(e)
-                if name != "quotes"
-                    && !e.to_string().contains("额度")
-                    && !e.to_string().contains("4001")
-                    && !e.to_string().contains("2001") =>
-            {
-                json!({"error":e.to_string()})
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    let mut items = vec![];
-    let mut timestamps = vec![];
-    for symbol in &c.symbols {
-        pause(2);
-        let snap = fetch(&format!("a-share/prices/snapshot?thscodes={symbol}"), &key)?;
-        let mut x = rows(&snap["item"])
-            .iter()
-            .find(|q| q["thscode"] == *symbol)
-            .cloned()
-            .unwrap_or_else(|| json!({"thscode":symbol}));
-        x["asof"] = snap["timestamp"].clone();
-        if let Some(ts) = snap["timestamp"].as_i64() {
-            timestamps.push(ts)
-        }
-        items.push(x);
-    }
-    data["quotes"] = json!({"timestamp":timestamps.iter().min(),"item":items});
-    Ok(data)
 }
 fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -561,7 +444,7 @@ fn main() -> Result<()> {
                         delay = retry.failed(
                             now(),
                             c.interval_seconds,
-                            e.to_string().contains("日额度耗尽"),
+                            market_api::daily_limit(e.as_ref()),
                         );
                         eprintln!("计划约 {delay} 秒后再核对");
                     }
@@ -591,6 +474,7 @@ mod tests {
             min_breadth: 0.5,
             interval_seconds: 300,
             auto_review: false,
+            retry_transient: false,
         };
         let captured: Time = "2026-06-12T15:00:01+08:00".parse().unwrap();
         let mut input = demo(&c, captured);
@@ -618,6 +502,7 @@ mod tests {
             min_breadth: 0.5,
             interval_seconds: 300,
             auto_review: false,
+            retry_transient: false,
         };
         let t = "2026-06-12T15:10:00+08:00".parse().unwrap();
         let mut d = demo(&c, t);
