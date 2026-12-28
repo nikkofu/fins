@@ -52,6 +52,34 @@ with tempfile.TemporaryDirectory() as folder:
             "open_below_or_equal_trigger"}<=set(saved["holdout"]["excluded_reasons"])
     latest=state/"validation.json"
     first_raw=latest.read_bytes()
+    opening=json.loads(run("--opening","--json",fee="bad"))
+    explicit=json.loads(run("--opening",experiment,"--details","--json",fee="90"))
+    assert explicit["verified"] and explicit["experiment"]==experiment
+    assert "changes" not in opening["holdout"]
+    for part in ("train","holdout"):
+        report=explicit[part]
+        assert report["signals"]==saved[part]["signals"]==report["matched"]+sum(report["excluded"].values())
+        assert report["matched"]==report["original_matched"]+report["additional_pairs"]
+        assert report["additional_pairs"]==sum(report["additional_by_reason"].values())
+        assert all(report["first"]<=r["signal"]<r["entry"]<r["exit"]<=report["last"] for r in report["changes"])
+        assert {k:v for k,v in report.items() if k!="changes"}==opening[part]
+        # Independent opening-only calculation from the full pre-gate signal universe.
+        net=[];base=[]
+        factor=(1-0.0008)/(1+0.0008)
+        for r in saved[part]["audit"]+saved[part]["excluded"]:
+            selected=data["bars"][r["symbol"]]
+            buy=selected[r["entry"]][0]
+            if buy<=selected[r["signal"]][1]:continue
+            sell=selected[r["exit"]][0]
+            net.append((sell/buy*factor-1)*100)
+            basket=sum(series[r["exit"]][0]/series[r["entry"]][0] for series in data["bars"].values())/len(data["bars"])
+            base.append((basket*factor-1)*100)
+        assert report["matched"]==len(net)
+        assert abs(report["net_pct"]-sum(net)/len(net))<1e-9
+        assert abs(report["baseline_pct"]-sum(base)/len(base))<1e-9
+    assert explicit["holdout"]["additional_pairs"]>0
+    assert explicit["holdout"]["paired_with_flat_day"]>0
+    assert latest.read_bytes()==first_raw and archive.read_bytes()==initial
     checked=json.loads(run("--check",fee="bad"))
     assert checked["verified"] and checked["matches_current_settings"]
     assert checked["experiment"]==experiment
@@ -72,6 +100,7 @@ with tempfile.TemporaryDirectory() as folder:
     latest.write_text(json.dumps(changed))
     corrupt=latest.read_bytes()
     run("--check",ok=False)
+    run("--opening",ok=False)
     assert latest.read_bytes()==corrupt and archive.read_bytes()==initial
     latest.write_bytes(first_raw)
     original=settings.read_text()
@@ -90,11 +119,14 @@ with tempfile.TemporaryDirectory() as folder:
     latest=state/"validation.json"
     before=latest.read_bytes()
     assert json.loads(run("--check"))["matches_current_settings"] is None
+    assert json.loads(run("--opening",experiment,"--json"))==opening
     assert json.loads(run("--reproduce",experiment,fee="bad"))["verified"] is True
     assert set(run("--list").splitlines())=={experiment,second["experiment"]}
     record["report"]["holdout"]["audit"][0]["net"]=999.
     archive.write_text(json.dumps(record))
     run("--reproduce",experiment,ok=False)
+    run("--opening",experiment,ok=False)
+    run("--opening","../outside",ok=False)
     run("--reproduce","../outside",ok=False)
     assert latest.read_bytes()==before
 print("Historical split, rejection reasons, sensitivity, replay and integrity passed")

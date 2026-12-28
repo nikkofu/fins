@@ -1,4 +1,5 @@
 use super::*;
+mod opening;
 use std::{collections::BTreeMap, path::Path};
 const ARCHIVES: &str = "state/experiments";
 const METHOD: &str = "gap-open-paired-v1";
@@ -239,7 +240,7 @@ fn read_json(path: &Path) -> Result<V> {
     let raw = provider::read_limited(path, 16 * 1024 * 1024)?;
     Ok(serde_json::from_str(&raw)?)
 }
-fn verified(id: &str) -> Result<V> {
+fn verified_bundle(id: &str) -> Result<(V, V)> {
     if !(15..=48).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
         return Err("实验编号无效".into());
     }
@@ -247,7 +248,7 @@ fn verified(id: &str) -> Result<V> {
     if dir.is_symlink() {
         return Err("实验目录不能使用符号链接".into());
     }
-    let raw = read_json(&dir.join(format!("{id}.json")))?;
+    let mut raw = read_json(&dir.join(format!("{id}.json")))?;
     let cached = &raw["report"];
     if raw["schema"] != 1 || raw["id"] != id || cached["method"] != METHOD {
         return Err("报告编号或计算方法不匹配".into());
@@ -272,7 +273,11 @@ fn verified(id: &str) -> Result<V> {
     }
     report["experiment"] = json!(id);
     report["build"] = raw["build"].clone();
-    Ok(report)
+    Ok((report, raw["input"].take()))
+}
+
+fn verified(id: &str) -> Result<V> {
+    Ok(verified_bundle(id)?.0)
 }
 
 fn reproduce(id: &str) -> Result<V> {
@@ -369,6 +374,7 @@ fn check_current() -> Result<V> {
 pub fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(2).collect();
     match args.as_slice() {
+        [op, rest @ ..] if op == "--opening" => return opening::run(rest),
         [op] if op == "--check" => {
             println!("{}", check_current()?);
             return Ok(());
@@ -392,7 +398,10 @@ pub fn run() -> Result<()> {
         }
         [] => (),
         [v] if v == "--refresh" => (),
-        _ => return Err("validate [--refresh | --list | --check | --reproduce 实验编号]".into()),
+        _ => return Err(
+            "validate [--refresh | --list | --check | --opening [实验编号] | --reproduce 实验编号]"
+                .into(),
+        ),
     }
     let c = config()?;
     fs::create_dir_all("state")?;
