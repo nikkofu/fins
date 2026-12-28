@@ -18,7 +18,7 @@
 在项目根目录执行 `cp -n agents.example.toml agents.toml`，编辑本地文件后重启 live。示例预设关闭模型，未配置的角色只使用本地规则。旧版 fins.toml 的 auto_review 开启时，如 risk 未启用，会使用 Codex 风险复核。关闭全部自动调用可设 daily_calls = 0。手动 review 是独立命令，不计入自动任务额度。
 
 - max_parallel 为全局并发数，范围 1 至 8。[limits] 为各 CLI 同时运行的上限。候选出现时先安排 risk 和 strategy，再按角色顺序分配。采集不等待模型，待处理位置仅保留最新快照。进入下一轮采集即撤销旧轮等待项。已启动的 CLI 可以完成，但过期回执只写入用量与历史，标记 superseded，不更新复用缓存或覆盖新看板。
-- daily_calls 按上海自然日限制自动启动次数，启动前预留，失败也计数。max_input_chars 只截断角色证据文字。daily_tokens 为已知用量的软阈值，达到后不启动新任务。已启动的并发任务可能超额。缺回执时保留预算预留，手动调用使用独立入口。费用取决于提供方定价。看板按各 CLI 的结构化回执统计，缓存字段不重复加到 Codex 总数，AGY 使用 total_tokens，OpenCode 分步累加输入、输出、推理、缓存读写。
+- daily_calls 按上海自然日限制自动启动次数，启动前预留，失败也计数。max_input_chars 只截断角色证据文字。daily_tokens 为已知用量的软阈值，达到后不启动新任务。已启动的并发任务可能超额。缺回执时保留预算预留，手动调用使用独立入口。费用取决于提供方定价。看板按各 CLI 的结构化回执统计，缓存字段不重复加到 Codex 总数，AGY 使用 total_tokens，缺少有效总数时不会用输入加输出估算。OpenCode 分步累加输入、输出、推理、缓存读写。任一步明确返回了无效的推理或缓存计数，本次总量标为未知。正文是否可用与用量是否完整分别判断。真实零值按零记录，未知用量继续占用启动时的预留。
 - 各 [agents.角色ID] 可设置 enabled、provider、model、thinking、ttl、timeout。可选 cli 指定本机可信可执行文件的绝对路径，否则从 PATH 查找。勿采用来源不明的配置。
 - provider 支持 codex、agy、opencode。model 空字符串使用 CLI 默认值。thinking 可用空字符串、low、medium、high、xhigh，取决于模型支持。映射到 Codex model_reasoning_effort、AGY --effort 和 OpenCode 的 provider/model#variant。OpenCode 使用 thinking 时须提供 model。CLI 需提前登录。
 - ttl 是同一角色完成后的冷却秒数，成功和失败都生效。期间证据变化也不重复调用，冷却结束后，普通角色当日相同成功输入可复用。风险、策略与跨日复盘要求同一事件和输入，超过 TTL 后重新校验。timeout 是单次运行时限（秒）。本地 state/YYYYMMDD-agents.json 保存当日预留额度和各角色最近结果。不要在运行期间修改。

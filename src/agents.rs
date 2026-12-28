@@ -926,7 +926,7 @@ mod simulation {
         }
         fs::create_dir("state").unwrap();
         let mock = env::current_dir().unwrap().join("fake");
-        fs::write(&mock,"#!/bin/sh\n[ -z \"$FUYAO_API_KEY\" ] || exit 3\ncase \"$*\" in *slow*) sleep 5;; *bad*) exit 4;; esac\ncase \"$1\" in exec) echo ok >answer.txt;; *) echo '{\"status\":\"SUCCESS\",\"response\":\"ok\",\"usage\":{\"input_tokens\":12,\"output_tokens\":2}}';; esac\n").unwrap();
+        fs::write(&mock,"#!/bin/sh\n[ -z \"$FUYAO_API_KEY\" ] || exit 3\ncase \"$*\" in *slow*) sleep 5;; *bad*) exit 4;; esac\ncase \"$1\" in exec) echo ok >answer.txt;; *) echo '{\"status\":\"SUCCESS\",\"response\":\"ok\",\"usage\":{\"input_tokens\":12,\"output_tokens\":2,\"total_tokens\":14}}';; esac\n").unwrap();
         fs::set_permissions(&mock, fs::Permissions::from_mode(0o700)).unwrap();
         let mut s: Settings = toml::from_str(include_str!("../agents.example.toml")).unwrap();
         for r in s.agents.values_mut() {
@@ -1140,11 +1140,29 @@ mod simulation {
         let old = json!({"plan":{"day":yesterday}});
         assert!(dispatch(&s, &old, &display).is_err());
         assert_eq!(history.borrow().last().unwrap()["calls"], 1);
+        // A valid answer without a valid bill must retain its reservation
+        // across scheduler restarts, even after changing the model route.
+        clear();
+        s.agents.retain(|name, _| name == "sentiment");
+        fs::write(&mock, r#"#!/bin/sh
+echo '{"status":"SUCCESS","response":"ok","usage":{"input_tokens":12,"output_tokens":2,"total_tokens":null}}'
+"#).unwrap();
+        dispatch(&s, &d, &display).unwrap();
+        let unsigned = history.borrow().last().unwrap().clone();
+        assert_eq!(unsigned["items"][5]["last"]["ok"], true);
+        assert!(unsigned["items"][5]["last"]["usage"].is_null());
+        assert_eq!(unsigned["reserved"], 20);
+        let stored = fs::read(&ledger_path).unwrap();
+        s.agents.get_mut("sentiment").unwrap().model = "changed-model".into();
+        dispatch(&s, &d, &display).unwrap();
+        let blocked = history.borrow().last().unwrap().clone();
+        assert_eq!(blocked["items"][5]["status"], "预算已用完");
+        assert_eq!(blocked["calls"], 1);
+        assert_eq!(fs::read(&ledger_path).unwrap(), stored);
         // A failed request may still return a complete receipt.
         clear();
         s.daily_tokens = Some(500);
         s.daily_calls = 1;
-        s.agents.retain(|name, _| name == "sentiment");
         fs::write(
             &mock,
             r#"#!/bin/sh

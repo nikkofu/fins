@@ -22,6 +22,9 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
                 if v["status"] == "SUCCESS" {
                     answer = clean_text(&v["response"])
                 }
+                // AGY reports its own total. Input and output are insufficient
+                // to infer it when the final receipt is missing or malformed.
+                complete &= u["total_tokens"].is_u64();
                 (
                     &u["input_tokens"],
                     &u["output_tokens"],
@@ -40,6 +43,15 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
                 continue;
             }
             "opencode" if v["type"] == "step_finish" => {
+                // Absent optional counters and explicitly invalid counters
+                // have different meanings. A single bad step taints the sum.
+                complete &= tokens.get("reasoning").is_none_or(V::is_u64)
+                    && tokens.get("cache").is_none_or(|cache| {
+                        cache.is_object()
+                            && ["read", "write"]
+                                .into_iter()
+                                .all(|k| cache.get(k).is_none_or(V::is_u64))
+                    });
                 let total = ["input", "output", "reasoning"]
                     .iter()
                     .map(|k| tokens[*k].as_u64().unwrap_or(0))
@@ -126,4 +138,42 @@ fn inconsistent_and_extreme_usage() {
     .unwrap();
     assert!(u.is_null());
     assert!(parse("codex",r#"{"type":"turn.completed","usage":{"input_tokens":18446744073709551615,"output_tokens":1}}"#).is_err());
+}
+
+#[test]
+fn invalid_billable_fields_do_not_settle_reservations() {
+    for broken in [V::Null, json!("unknown"), json!(-1), json!(1.5)] {
+        let usage = json!({"input_tokens":10,"output_tokens":1,"total_tokens":broken});
+        let raw = json!({"status":"SUCCESS","response":"ok","usage":usage});
+        let (text, receipt) = parse("agy", &raw.to_string()).unwrap();
+        assert_eq!(text, "ok");
+        assert!(
+            receipt.is_null(),
+            "invalid AGY total was silently estimated"
+        );
+        for path in ["/reasoning", "/cache", "/cache/read", "/cache/write"] {
+            let mut tokens =
+                json!({"input":2,"output":1,"reasoning":2,"cache":{"read":1,"write":2}});
+            *tokens.pointer_mut(path).unwrap() = broken.clone();
+            let valid = json!({"type":"step_finish","part":{"tokens":{"input":12,"output":2}}});
+            let step = json!({"type":"step_finish","part":{"tokens":tokens}});
+            let (_, receipt) = parse("opencode", &format!("{valid}\n{step}")).unwrap();
+            assert!(
+                receipt.is_null(),
+                "invalid OpenCode {path} was treated as zero"
+            );
+        }
+    }
+    let (_, missing) = parse(
+        "agy",
+        r#"{"status":"SUCCESS","usage":{"input_tokens":5,"output_tokens":1}}"#,
+    )
+    .unwrap();
+    assert!(missing.is_null());
+    let (_, zero) = parse(
+        "agy",
+        r#"{"status":"FAILED","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}"#,
+    )
+    .unwrap();
+    assert_eq!(zero["total"], 0);
 }
