@@ -80,7 +80,7 @@ def window_name(state,requested):
     return name
 
 
-def assess(root,requested=None,now=None):
+def assess(root,requested=None,now=None,*,hourly=False):
     state=root/"state"
     name=window_name(state,requested)
     now=time.time() if now is None else now
@@ -100,7 +100,10 @@ def assess(root,requested=None,now=None):
     if last<start:raise ValueError("clock reversal")
     for related in state.glob("????????-health.jsonl"):
         if related.is_symlink() or not related.is_file():raise ValueError("unexpected health file")
-    summary=report(path)
+    summary=report(path,hourly=hourly)
+    if hourly:
+        result["hours"]=summary["hours"]
+        if "closing_probe" in summary:result["closing_probe"]=summary["closing_probe"]
     complete=summary["duration_s"]==DAY
     pin=samples[0].get("expected")
     if not isinstance(pin,str) or not re.fullmatch("[0-9a-f]{12}",pin):pin=None
@@ -173,6 +176,25 @@ def assess(root,requested=None,now=None):
     return result
 
 
+def render_hours(hours):
+    print("按起点逐小时核对 · 上海时间 · 内存 MiB · — 表示未测")
+    print(" 起点        分钟     未同步  离线   轮次  请求  失败  降级    服务中位/峰值   采样峰值   CLI峰值   浏览器   回归")
+    fmt=lambda n:"—" if n is None else f"{n/1024:.1f}"
+    checks={"pass":"✓","fail":"×","mixed":"!","missing":"—"}
+    for h in hours:
+        stamp=dt.datetime.fromtimestamp(h["start"],SH).strftime("%m-%d %H:%M")
+        pair=f"{fmt(h['service_kib']['median'])}/{fmt(h['service_kib']['peak'])}"
+        state=checks[h["chrome"]]+checks[h["mock"]]
+        count=lambda k:h[k] if h[k] is not None else "—"
+        line=(f" {stamp}  {h['minutes']:2}/{h['expected']:<2}     {h['not_ready']:>3}    {h['offline']:>2}    "
+              f"{h['cycles']:>3}   {count('requests'):>3}   {h['failed']:>3}   {h['degraded']:>3}    {pair:>13}"
+              f"    {fmt(h['sampler_kib']['peak']):>6}   {fmt(h['cli_kib']['peak']):>6}"
+              f"   {fmt(h['browser_kib']['peak']):>6}    {state}")
+        if h["service_changes"]:line+="   服务切换"
+        print(line)
+    print("回归依次为 Chrome 与模拟调度。✓ 通过，× 失败，! 同时有成功和失败。最后一行按已观测时间统计。")
+
+
 def render(r):
     print("FINS  /  运行验收   "+LABELS[r["status"]]+"   只读 · 上海时间")
     if r["gates"]:
@@ -194,6 +216,11 @@ def render(r):
                 rec=g["recovery"]
                 span=f"{rec['longest_s']} 秒" if rec["longest_s"] is not None else "未知"
                 print(f"       异常 {rec['incidents']} 段   已见恢复 {rec['recovered']}   未见恢复 {rec['outstanding']}   最长恢复间隔 {span}")
+    if r.get("hours"):
+        render_hours(r["hours"])
+        if closing:=r.get("closing_probe"):
+            online="在线" if closing["online"] else "离线"
+            print(f"结束探测单列   {online}   距原定终点 {closing['lag_s']} 秒   不补计分钟")
     for action in r["actions"]:print("· "+action)
     print("只判断指定运行窗口。数据授权、交易研究和最终发布须另行审核。")
 
@@ -202,8 +229,9 @@ def main():
     parser=argparse.ArgumentParser(description="在本地只读核对命名窗口，不采样、不发布")
     parser.add_argument("window",nargs="?")
     parser.add_argument("--json",action="store_true")
+    parser.add_argument("--hours",action="store_true",help="逐小时查看采集质量和内存")
     args=parser.parse_args()
-    try:r=assess(ROOT,args.window)
+    try:r=assess(ROOT,args.window,hourly=args.hours)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         r=dict(status="review",candidate_covered=False,gates={},actions=["窗口记录缺失、无效或不可读，请核对窗口名与本机原始文件"])
     if args.json:print(json.dumps(r,ensure_ascii=False,indent=2,allow_nan=False))

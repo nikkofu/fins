@@ -51,11 +51,11 @@ class Acceptance(unittest.TestCase):
                        cache=dict(market=record))
         self.ledger.write_text(json.dumps(self.bill))
 
-    def read(self,points,now=None,client=PIN,valid=True):
+    def read(self,points,now=None,client=PIN,valid=True,hourly=False):
         self.log.write_text("".join(json.dumps(row)+"\n" for row in points))
         base={f:f.read_bytes() for f in self.state.iterdir()}
         with patch.object(app,"version",return_value=client),patch.object(app,"validate_files",return_value=valid):
-            result=app.assess(self.root,now=now if now is not None else points[-1]["at"])
+            result=app.assess(self.root,now=now if now is not None else points[-1]["at"],hourly=hourly)
         self.assertEqual(base,{f:f.read_bytes() for f in self.state.iterdir()})
         self.assertNotIn("PRIVATE",json.dumps(result))
         return result
@@ -70,6 +70,20 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(self.read(self.points,valid=False)["gates"]["build"]["state"],"review")
         self.points[120]["browser_ok"]=False
         self.assertEqual(self.read(self.points)["gates"]["checks"]["state"],"review")
+
+    def test_hourly_snapshot_never_changes_the_acceptance_decision(self):
+        partial=self.read(self.points[:75],hourly=True)
+        self.assertEqual(len(partial["hours"]),2)
+        self.assertEqual(partial["hours"][-1]["expected"],15)
+        self.assertNotIn("closing_probe",partial)
+        result=self.read(self.points,hourly=True)
+        self.assertEqual(result["status"],"pass")
+        self.assertEqual(len(result["hours"]),24)
+        self.assertTrue(all(h["minutes"]==60 and h["cycles"]==1 for h in result["hours"]))
+        self.assertEqual(result["closing_probe"]["lag_s"],0)
+        self.assertIsNone(result["hours"][0]["cli_kib"]["peak"])
+        self.assertEqual(result["hours"][1]["cli_kib"]["peak"],40)
+        self.assertEqual(result["gates"],self.read(self.points)["gates"])
 
     def test_all_failed_cli_cannot_pass_with_receipts(self):
         row=self.bill["history"][0]["result"]

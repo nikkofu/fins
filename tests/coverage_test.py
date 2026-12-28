@@ -8,6 +8,47 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from coverage_report import report,recovery_stats
 
 class Coverage(unittest.TestCase):
+    def test_hourly_cross_day_deduplicates_minutes_and_excludes_closing_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log=Path(tmp)/"window-hours.jsonl"
+            build="123456789abc"
+            at=dt.datetime.fromisoformat("2026-12-27T23:30:13.125+08:00")
+            samples=[]
+            for index,second in enumerate((0,5,60,3600,10800,86430)):
+                point=dict(at=at.timestamp()+second,expected=build,build=build,online=second!=86430,
+                    ready=second!=60,late=False,sampler_pid=42,sampler_kib=11,private="PRIVATE")
+                if index<2:
+                    point.update(check_build=build,browser_ok=index==1,mock_ok=True,browser_kib=101)
+                samples.append(point)
+            log.write_text("".join(json.dumps(p)+"\n" for p in samples))
+            for seconds,pid,rss in ((0,1,20),(15,1,40),(3600,2,25),(86400,2,30)):
+                clock=at+dt.timedelta(seconds=seconds)
+                record=dict(at=clock.isoformat(),success=seconds!=15,degraded=seconds==0,requests=4,
+                            pid=pid,build=build,rss_kib=rss,elapsed_ms=1,next_delay_s=300,body="PRIVATE")
+                with (log.parent/clock.strftime("%Y%m%d-health.jsonl")).open("a") as handle:
+                    handle.write(json.dumps(record)+"\n")
+            normal=report(log)
+            self.assertNotIn("hours",normal)
+            detail=report(log,hourly=True)
+            self.assertNotIn("PRIVATE",json.dumps(detail))
+            hours=detail.pop("hours")
+            ending=detail.pop("closing_probe")
+            self.assertEqual(normal,detail)
+            self.assertEqual(len(hours),24)
+            self.assertEqual(ending["lag_s"],30)
+            self.assertFalse(ending["online"])
+            self.assertEqual((hours[0]["probes"],hours[0]["minutes"]),(3,2))
+            self.assertEqual(hours[0]["service_kib"],dict(samples=2,median=30,peak=40))
+            self.assertEqual((hours[0]["chrome"],hours[0]["mock"]),("mixed","pass"))
+            self.assertEqual(hours[1]["service_changes"],1)
+            self.assertEqual(hours[2]["missing"],60)
+            self.assertIsNone(hours[2]["service_kib"]["peak"])
+            self.assertIsNone(hours[2]["requests"])
+            self.assertEqual(hours[-1]["cycles"],1)
+            for k in ("cycles","requests","minutes","failed","degraded","not_ready"):
+                self.assertEqual(sum(row[k] or 0 for row in hours),normal[k])
+            self.assertEqual(sum(row["missing"] for row in hours),normal["missing_minutes"])
+
     def test_actual_recovery_keeps_failures_and_counts_episodes(self):
         fail=dict(pid=5,build="abc",success=False,degraded=False)
         degraded=dict(pid=5,build="abc",success=True,degraded=True)

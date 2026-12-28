@@ -42,6 +42,7 @@ python3 scripts/session.py status
 
 ```bash
 ./start.sh acceptance
+./start.sh acceptance --hours
 ./start.sh acceptance sample01 --json
 ```
 
@@ -158,6 +159,12 @@ python3 scripts/session.py start --service-only --pin "$(./start.sh version)"
 pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核，complete 表示自动检查未见缺口。报告不自动关闭 Issue。每个命名窗口使用 state/名字.complete 表示本地采样结束，state/名字.published 表示两个 Issue 均已同步。旧版 .sent 文件本身不能证明发布。是否满足验收条件看报告的 verdict 和 checks。
 
 只读 `--report` 不能与 `--sync` 或 `--ac-only` 共用。若已选择公开汇总但 gh 暂不可用，托管器会重试。确认原采样器已退出，且使用同一窗口和原固定版本时，才可用 `python3 scripts/soak.py --window sample01 --expect "$build_id" --sync` 补发。未命名窗口可用 `python3 scripts/soak.py --sync`。补发核对本机和远端的 Issue 标记，已成功的报告不会重复发送。运行 `python3 tests/coverage_test.py` 可用合成时钟测试缺口、跨日与重启统计。
+
+### 逐小时定位异常
+
+`./start.sh acceptance --hours` 从首条样本开始划分连续的 60 分钟，最后一个时段按已经观察到的分钟数统计。相同分钟重复探测只计一次覆盖。未同步和离线均按探测次数统计。真实采集按结束时间归属，采集失败与降级分列。24 小时结束探测单列，不能补齐之前缺失的分钟。没有采集记录时请求量与内存显示为 —。回归列的两个标志依次对应 Chrome 和模拟调度，! 表示同时存在失败与成功记录。服务切换标志表示本小时有一轮的进程或版本与前次可识别的记录不同。
+
+表中服务内存为本小时采样的中位数及峰值，采样器、CLI 和浏览器各列为采样峰值，单位 MiB。CLI 峰值按服务记录该次测量的轮次归属。使用 `--hours --json` 可查看各类内存的采样数、中位数与峰值，单位 KiB。按小时读取不改变判定，不写入原始记录，也不会把小时表加入公开报告。
 
 ### 如何判读恢复
 

@@ -76,7 +76,56 @@ def recovery_stats(runs,cycle_times):
                 changed_process=changed,longest_s=round(max(durations)) if durations else None)
 
 
-def report(log, *, recovery=False):
+def hourly_evidence(samples,runs,cycle_times,anchor,expected):
+    """Fixed, elapsed-hour slices. The closing probe cannot add minute 1441."""
+    latest=min(anchor+DAY,max(row["at"] for row in samples))
+    count=min(24,1+int((latest-anchor)//3600))
+    probes=[[] for _ in range(count)]
+    cycles=[[] for _ in range(count)]
+    for point in samples:
+        index=int((point["at"]-anchor)//3600)
+        if 0<=index<count:probes[index].append(point)
+    for row,stamp in zip(runs,cycle_times):
+        index=min(23,int((stamp-anchor)//3600))
+        if 0<=index<count:cycles[index].append(row)
+
+    def memory(group,key):
+        values=sorted(p[key] for p in group if positive(p.get(key)))
+        if not values:return dict(samples=0,median=None,peak=None)
+        n=len(values)
+        return dict(samples=n,median=(values[(n-1)//2]+values[n//2])/2,peak=values[-1])
+
+    def regression(group,key):
+        passed=any(p.get(key) is True for p in group)
+        failed=any(p.get(key) is False for p in group)
+        if failed:return "mixed" if passed else "fail"
+        return "pass" if passed else "missing"
+
+    hours=[]
+    previous=None
+    for index,(group,actual) in enumerate(zip(probes,cycles)):
+        minutes=len({int((p["at"]-anchor)//60) for p in group})
+        due=max(0,min(60,expected-60*index))
+        changes=0
+        for row in actual:
+            if positive(row.get("pid")) and valid_build(row.get("build")):
+                key=(row["pid"],row["build"])
+                changes+=int(previous is not None and key!=previous)
+                previous=key
+        hours.append(dict(start=int(anchor+index*3600),expected=due,minutes=minutes,
+            missing=max(0,due-minutes),offline=sum(not p["online"] for p in group),
+            not_ready=sum(p["online"] and p.get("ready") is False for p in group),
+            probes=len(group),cycles=len(actual),service_changes=changes,
+            requests=sum(p["requests"] for p in actual) if actual else None,
+            failed=sum(not p["success"] for p in actual),
+            degraded=sum(p.get("degraded") is True for p in actual),
+            service_kib=memory(actual,"rss_kib"),sampler_kib=memory(group,"sampler_kib"),
+            cli_kib=memory(actual,"cli_peak_kib"),browser_kib=memory(group,"browser_kib"),
+            chrome=regression(group,"browser_ok"),mock=regression(group,"mock_ok")))
+    return hours
+
+
+def report(log, *, recovery=False, hourly=False):
     samples, bad = points(log)
     if not samples:
         return dict(samples=0, malformed=bad, verdict="pending")
@@ -174,6 +223,14 @@ def report(log, *, recovery=False):
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
     stats["recovery"]=recovery_stats(runs,cycle_times)
+    if hourly:
+        stats["hours"]=hourly_evidence(samples,runs,cycle_times,anchor,expected)
+        # A late closing probe is real evidence, but cannot fill an earlier minute.
+        if done is not None:
+            closing=samples[-1]
+            stats["closing_probe"]=dict(lag_s=round(last-end),online=closing["online"],
+                ready=closing.get("ready") if isinstance(closing.get("ready"),bool) else None,
+                sampler_kib=closing["sampler_kib"] if positive(closing.get("sampler_kib")) else None)
     expected_build=samples[0].get("expected")
     named=log.name.startswith("window-") or any("expected" in p for p in samples)
     # A health response can be an old cache. Keep online, ready, deadline

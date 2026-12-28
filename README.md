@@ -33,6 +33,7 @@ cargo build --release --locked
 |对比七日模型用量、超时和超预留| `./start.sh usage --week`，按 w 返回单日 |
 |筛选快讯或任务| `./start.sh tui news` 或 `./start.sh tui agents`，按 / 搜索 |
 |一屏核对受测版本、用量和资源缺口| `./start.sh acceptance` |
+|逐小时核对采集失败、降级和各进程内存| `./start.sh acceptance --hours` |
 |核对采集与验收覆盖| `./start.sh tui health` |
 |查看指定日期证据| `./start.sh tui history 20261225` |
 |查看 T+1 收盘简报与证据缺口| `./start.sh brief`，终端第 6 或 8 页按 b |
