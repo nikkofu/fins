@@ -1,6 +1,7 @@
 //! Optional local data. Never include these records in model input or trading rules.
 use super::*;
 pub(crate) mod check;
+mod export;
 mod moneyflow;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -284,6 +285,22 @@ pub fn snapshot(c: &Config) -> V {
         data["basis"] = json!("主动买卖额 · 全部为日级记录，净额未推导");
         groups.push(data);
     }
+    if std::path::Path::new(export::FILE).exists() {
+        match read(export::FILE).and_then(|b| export::parse_json(&b, c, t)) {
+            Ok((items, summary)) => {
+                groups.extend(items);
+                if let Some(n) = summary["undated"]
+                    .as_u64()
+                    .zip(summary["empty"].as_u64())
+                    .map(|(a, b)| a + b)
+                    .filter(|n| *n > 0)
+                {
+                    groups.push(json!({"kind":"本地分时快照","notice":format!("{n} 份记录无有效时点或数值，已单列"),"values":{},"summary":summary}));
+                }
+            }
+            Err(_) => groups.push(json!({"kind":"本地分时快照","error":"快照文件或自选范围无效"})),
+        }
+    }
     if let Ok(raw) = read("state/supplement-flow-status.json")
         && let Ok(info) = serde_json::from_slice::<V>(&raw)
     {
@@ -351,6 +368,11 @@ fn refresh_message(info: &V) -> &'static str {
 }
 pub fn cli(c: &Config) -> Result<()> {
     let args = env::args().skip(2).collect::<Vec<_>>();
+    if let [verb, path] = args.as_slice()
+        && matches!(verb.as_str(), "verify-json" | "import-json")
+    {
+        return export::command(path, c, verb == "import-json");
+    }
     if let [verb, path, rest @ ..] = args.as_slice()
         && matches!(verb.as_str(), "verify-moneyflow" | "import-moneyflow")
     {

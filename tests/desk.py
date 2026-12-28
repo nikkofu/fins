@@ -69,6 +69,12 @@ function listTest(){
  update({...initial,dailySources:{X:routing,Y:routing}});
  const provenance=$('#explain').textContent;
  assert(['开高低收核对 3 日','主源日期未落后','保留原序列','06-11 16:33','06-12 10:05'].every(s=>provenance.includes(s)));
+ const per={...f,kind:'本地分时快照',source:'fixture-one',timestamp:1710000000000,values:{X:null}};
+ update({...initial,flows:[per,{kind:'本地分时快照',notice:'1 份空记录'}]});
+ document.querySelectorAll('#watch button')[0].click();
+ assert($('#flows').textContent.includes('fixture-one') && $('#flows').textContent.includes('1 份空记录'));
+ document.querySelectorAll('#watch button')[1].click();
+ assert(!$('#flows').textContent.includes('fixture-one'));
  document.title='FINS_PASS';
 }
 """

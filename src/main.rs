@@ -400,8 +400,14 @@ fn main() -> Result<()> {
         return validation::run();
     }
     let c = config()?;
-    if mode == "flows" && env::args().nth(2).as_deref() == Some("check") {
-        return flows::check::run(&c);
+    if mode == "flows" {
+        if env::args().nth(2).as_deref() == Some("check") {
+            return flows::check::run(&c);
+        }
+        if env::args().nth(2).is_some_and(|v| v.starts_with("import")) {
+            fs::create_dir_all("state")?;
+        }
+        return flows::cli(&c);
     }
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;
@@ -421,7 +427,6 @@ fn main() -> Result<()> {
             .map_err(|_| "已有采集进程，请用 show 查看")?;
     }
     match mode.as_str() {
-        "flows" => flows::cli(&c)?,
         "chief" => chief::cli()?,
         "paper" => paper::run(&c)?,
         "breadth" => println!("{}", breadth::scan()?),

@@ -3,8 +3,7 @@
 use super::*;
 use std::path::Path;
 
-const ARGS: &str =
-    "flows check [--main 文件 | --levels 文件 | --moneyflow 文件 [YYYYMMDD]] [--details] [--json]";
+const ARGS: &str = "flows check [--snapshots 文件 | --main 文件 | --levels 文件 | --moneyflow 文件 [YYYYMMDD]] [--details] [--json]";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
@@ -135,8 +134,29 @@ fn inspect(
     }
 }
 
+fn snapshots(c: &Config, path: &str, details: bool) -> Vec<V> {
+    let result = read(path).and_then(|b| export::parse_json(&b, c, now()));
+    match result {
+        Err(e) => vec![failed("逐股快照文件", diagnosis(&e.to_string()))],
+        Ok((groups, summary)) => {
+            let mut previews = groups
+                .iter()
+                .map(|g| inventory(c, g, Format::Levels, "逐股快照文件", details))
+                .collect::<Vec<_>>();
+            if summary["undated"] != 0 || summary["empty"] != 0 {
+                previews.push(json!({"kind":"逐股快照文件","state":"partial","reason":format!(
+                    "空时间且无金额 {} 份，有时间但无金额 {} 份",summary["undated"],summary["empty"])}));
+            }
+            previews
+        }
+    }
+}
+
 fn list(c: &Config, args: &[String], details: bool) -> Result<Vec<V>> {
     if let [flag, path, rest @ ..] = args {
+        if flag == "--snapshots" && rest.is_empty() {
+            return Ok(snapshots(c, path, details));
+        }
         let kind = match flag.as_str() {
             "--main" if rest.is_empty() => Format::Main,
             "--levels" if rest.is_empty() => Format::Levels,
@@ -163,14 +183,23 @@ fn list(c: &Config, args: &[String], details: bool) -> Result<Vec<V>> {
     ] {
         entries.push(inspect(c, kind, path, None, true, details));
     }
+    if fs::symlink_metadata("state/snapshots.json").is_ok() {
+        entries.extend(snapshots(c, "state/snapshots.json", details));
+    }
     let groups = snapshot(c);
     for g in rows(&groups) {
         let label = clean(&g["kind"]);
+        if let Some(msg) = g["notice"].as_str() {
+            entries.push(json!({"kind":label,"state":"partial","reason":msg}));
+            continue;
+        }
         if let Some(error) = g["error"].as_str() {
             entries.push(failed(&label, error));
             continue;
         }
-        if label == "补充来源" {
+        if label == "本地分时快照" {
+            entries.push(inventory(c, g, Format::Levels, "已导入逐股快照", details));
+        } else if label == "补充来源" {
             entries.push(inventory(c, g, Format::Supplement, &label, details));
         } else if g["basis"].is_string() {
             entries.push(inventory(c, g, Format::Money, "已导入 Tushare", details));

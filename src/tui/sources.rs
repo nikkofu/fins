@@ -236,6 +236,13 @@ impl App {
             lines.push((DIM, "无可用资金数据。成交额不能替代净流入。".into()));
         }
         for f in rows(&data["flows"]) {
+            if let Some(note) = f["notice"].as_str() {
+                lines.push((GOLD, note.into()));
+                continue;
+            }
+            if f["timestamp"].is_i64() && f["values"].get(symbol).is_none() {
+                continue;
+            }
             if let Some(error) = f["error"].as_str() {
                 lines.push((GOLD, error.to_owned()));
                 continue;

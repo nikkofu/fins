@@ -464,6 +464,10 @@ impl App {
                 p.head
                     .push((TEAL, "主力净额  /  元   ·   日期级数据不是实时行情".into()));
                 for f in rows(&d["flows"]) {
+                    if let Some(note) = f["notice"].as_str() {
+                        p.head.push((GOLD, note.into()));
+                        continue;
+                    }
                     if let Some(e) = f["error"].as_str() {
                         p.head.push((GOLD, e.into()));
                         continue;

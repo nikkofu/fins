@@ -238,6 +238,8 @@ const list=Q.map((q,i)=>{
  txt('#explain',stamp+'　'+(source?.label||'扶摇')+verify+refresh+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));
  const flowBox=$('#flows');flowBox.replaceChildren();
  for(const f of D.flows||[]){
+ if(f.notice){add(flowBox,'small',f.notice);continue}
+ if(Number.isInteger(f.timestamp)&&!Object.prototype.hasOwnProperty.call(f.values,q.thscode))continue;
  add(flowBox,'hr','');
  if(f.error){add(flowBox,'small',f.kind+' · '+f.error);continue}
  const amount=f.values[q.thscode];

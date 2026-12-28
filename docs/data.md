@@ -104,3 +104,19 @@ python3 tests/levels_import.py state/levels.csv
 原始文件是 UTF-8 CSV，最大 32 MiB。所需列见 [模板](../examples/moneyflow.csv)。额外列忽略，按当前自选过滤。若自选命中多日，必须显式指定其中一日。重复代码、同日重复行、异常金额、未来日期或缺少金额列会拒绝写入。导入只替换 state/local-moneyflow.csv，独立于通用授权模板和补充来源。
 
 金额按 [Tushare 官方字段定义](https://tushare.pro/document/2?doc_id=170) 从万元换算为元，支持到人民币分。此处使用四档主动买入和卖出金额，不采用成交手数字段。净额另有口径，未由分档数字推导，不把 net_mf_amount 当作主力净流入。日级数据不含就绪时间。verify-moneyflow 不写入资金记录，也不能证明文件来源授权。运行 `python3 tests/moneyflow.py` 可对合成文件做隔离转换、回滚与终端验证。
+
+## 本机逐股 JSON 快照
+
+如果已有可在本机使用的授权导出，且各证券时间不同，可使用 [合成模板](../examples/tier_snapshots.json)。这是 Fins 的本地文件约定。四档金额字段参照[扶摇字段说明](https://fuyao.aicubes.cn/docs/api-reference/capital-flow/)，不代表提供方有可用的导出入口。Fins 不请求其受限接口。授权、取得方式和用途由文件使用者核实。
+
+```bash
+./start.sh flows check --snapshots state/snapshots.json
+./start.sh flows verify-json state/snapshots.json
+# 仅在确认授权和核对内容后执行
+./start.sh flows import-json state/snapshots.json
+./start.sh tui flows
+```
+
+UTF-8 文件上限 64 KiB。外层 source 是来源名称，snapshots 是记录数组。每条记录用 thscode 指明自选代码，data.timestamp 是该标的上海时点对应的 Unix 毫秒数。代码不得重复。四个对象分别为 super_large、large、medium、small。inflow_amount、outflow_amount 和 net_amount 均为元，缺失可留 null，真实零会计入覆盖。不要加入凭据、账户、请求编号或原始日志。
+
+不同毫秒分组显示。覆盖分母为该时点的整组自选和四档。未知时间且无金额、已知时间但无金额的记录单列，不与有值记录合并。存在金额但无时点、时间超前超过 10 秒、负流入或流出、三项金额不符、重复自选、额外字段或符号链接会被拒绝。若全部记录无可用金额，预检报告缺口，导入不会覆盖原件。导入只替换 state/local-tier-snapshots.json，不覆盖通用 CSV、Tushare 或在线缓存，也不进入模型和模拟记账。预检不写文件。
