@@ -213,6 +213,8 @@ struct App {
     coverage: Vec<String>,
     history: Vec<V>,
     closing: V,
+    show_brief: bool,
+    brief: V,
     account: V,
     experiment: V,
     train: bool,
@@ -334,6 +336,7 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        self.show_brief = false;
         self.chart = None;
         self.sources = None;
         self.focused_symbol = None;
@@ -462,7 +465,21 @@ pub fn launch(mode: &str) -> Result<()> {
             continue;
         }
         match k.code {
-            Key::Char('/') if app.tab != 6 && !app.help => {
+            Key::Char('b') if matches!(app.tab, 5 | 7) && !app.help => {
+                app.show_brief = !app.show_brief;
+                app.scroll = 0;
+                app.index = 0;
+                app.query.clear();
+                app.expanded = false;
+                app.reload_local();
+            }
+            Key::Enter | Key::Esc if app.show_brief && !app.help => {
+                app.show_brief = false;
+                app.scroll = 0;
+                app.index = 0;
+                app.reload_local();
+            }
+            Key::Char('/') if app.tab != 6 && !app.help && !app.show_brief => {
                 app.editing = true;
                 app.scroll = 0
             }

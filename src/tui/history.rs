@@ -284,6 +284,19 @@ impl App {
         }
     }
     pub(super) fn reload_local(&mut self) {
+        if self.show_brief {
+            self.brief = if self.demo_time.is_some() {
+                if self.tab == 7 && self.day != date(self.reference_time()) {
+                    V::Null
+                } else {
+                    brief::example(&self.data)
+                }
+            } else {
+                brief::load((self.tab == 7).then_some(self.day.as_str()))
+                    .unwrap_or_else(|_| json!({"error":"invalid"}))
+            };
+            return;
+        }
         if self.demo_time.is_some() {
             return;
         }
@@ -326,7 +339,7 @@ impl App {
         p.head.push((
             TEAL,
             format!(
-                "研究档案   {}   [ ] 换日   t 今天   / 搜索角色或事件",
+                "研究档案   {}   [ ] 换日   t 今天   b 简报   / 搜索",
                 self.day
             ),
         ));

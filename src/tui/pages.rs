@@ -68,6 +68,7 @@ impl App {
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
                 "用量与档案页 [ 前一天  ] 后一天  t 今天".into(),
                 "策略页 Enter 查看历史验证，v 切换训练段 / 留出段".into(),
+                "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
                 "行情页 Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
                 "图内用 Home 看最早记录，End 跟随最新，Esc 返回".into(),
@@ -75,6 +76,12 @@ impl App {
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
                 "每 3 秒检查本机 feed。退出不会终止后台采集或发起模型调用。".into(),
             ];
+            return p;
+        }
+        if self.show_brief {
+            p.head
+                .push((TEAL, "T+1 收盘简报  ·  PgUp/Dn 滚动   b / Esc 返回".into()));
+            p.detail = brief::lines(&self.brief);
             return p;
         }
         match self.tab {
@@ -549,7 +556,7 @@ impl App {
                 p.head.push((
                     TEAL,
                     format!(
-                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证",
+                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证   b 简报",
                         val(&plan["next"]),
                         rows(&plan["plans"]).len()
                     ),

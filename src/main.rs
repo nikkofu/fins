@@ -2,6 +2,7 @@
 mod agents;
 mod audit;
 mod breadth;
+mod brief;
 mod chief;
 mod desk;
 mod diagnostics;
@@ -389,6 +390,9 @@ fn main() -> Result<()> {
     if matches!(mode.as_str(), "usage" | "tui") {
         return tui::launch(&mode);
     }
+    if mode == "brief" {
+        return brief::cli();
+    }
     if mode == "followup" {
         return followup::cli();
     }
@@ -538,7 +542,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | followup | validate | flows | usage | tui | status | doctor"
+                "支持 demo | once | run | show | replay | timeline | review | history | desk | live | study | memory | health | breadth | paper | chief | close | brief | followup | validate | flows | usage | tui | status | doctor"
                     .into(),
             );
         }

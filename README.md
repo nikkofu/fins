@@ -34,6 +34,7 @@ cargo build --release --locked
 |一屏核对受测版本、用量和资源缺口| `./start.sh acceptance` |
 |核对采集与验收覆盖| `./start.sh tui health` |
 |查看指定日期证据| `./start.sh tui history 20261225` |
+|查看 T+1 收盘简报与证据缺口| `./start.sh brief`，终端第 6 或 8 页按 b |
 |查看最近确认的收盘计划| `./start.sh close` |
 |重算当前留出实验并查看日期敏感度| `./start.sh validate --check` |
 |检查资金样本和缺口| `./start.sh flows check`，加 `--details` 看逐档缺失 |
