@@ -396,6 +396,9 @@ fn main() -> Result<()> {
         return validation::run();
     }
     let c = config()?;
+    if mode == "flows" && env::args().nth(2).as_deref() == Some("check") {
+        return flows::check::run(&c);
+    }
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;
         println!("【模拟数据】\n{}", analyze(&c, &demo(&c, t), t)?.0);

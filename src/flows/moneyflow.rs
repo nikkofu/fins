@@ -116,18 +116,28 @@ fn convert(input: impl Read, c: &Config, t: Time, selected: Option<&str>) -> Res
     Ok(output.into_inner()?)
 }
 
-pub(super) fn run(c: &Config, path: &str, selected: Option<&str>, import: bool) -> Result<()> {
+pub(super) fn normalized(
+    c: &Config,
+    path: &str,
+    selected: Option<&str>,
+    t: Time,
+) -> Result<Vec<u8>> {
     let path = Path::new(path);
     let meta = path.symlink_metadata()?;
     if !meta.is_file() || meta.len() > MAX_SIZE {
         return Err("仅接受 32 MiB 内普通 CSV 文件".into());
     }
-    let t = now();
     let mut input = fs::File::open(path)?.take(MAX_SIZE + 1);
     let bytes = convert(&mut input, c, t, selected)?;
     if input.limit() == 0 {
         return Err("导出文件过大".into());
     }
+    Ok(bytes)
+}
+
+pub(super) fn run(c: &Config, path: &str, selected: Option<&str>, import: bool) -> Result<()> {
+    let t = now();
+    let bytes = normalized(c, path, selected, t)?;
     let parsed = parse_tiers(&bytes, c, t)?;
     if import {
         save(FILE, std::str::from_utf8(&bytes)?)?

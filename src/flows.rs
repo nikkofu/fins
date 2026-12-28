@@ -1,5 +1,6 @@
 //! Optional local data. Never include these records in model input or trading rules.
 use super::*;
+pub(crate) mod check;
 mod moneyflow;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
