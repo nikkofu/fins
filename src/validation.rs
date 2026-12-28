@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod forward;
 mod opening;
 use std::{collections::BTreeMap, path::Path};
 const ARCHIVES: &str = "state/experiments";
@@ -375,6 +376,7 @@ pub fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(2).collect();
     match args.as_slice() {
         [op, rest @ ..] if op == "--opening" => return opening::run(rest),
+        [op, rest @ ..] if op == "--forward" => return forward::run(rest),
         [op] if op == "--check" => {
             outln!("{}", check_current()?);
             return Ok(());
@@ -399,7 +401,7 @@ pub fn run() -> Result<()> {
         [] => (),
         [v] if v == "--refresh" => (),
         _ => return Err(
-            "validate [--refresh | --list | --check | --opening [实验编号] | --reproduce 实验编号]"
+            "validate [--refresh | --list | --check | --opening [实验编号] | --forward [实验编号] | --reproduce 实验编号]"
                 .into(),
         ),
     }

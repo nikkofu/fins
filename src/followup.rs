@@ -217,16 +217,71 @@ fn assess(close: &V, tracking: &V, bars: &V, t: Time, confirmed_end: bool) -> Re
     )
 }
 
-pub fn from_close(close: &V, t: Time) -> Result<V> {
-    let target = close["plan"]["next"].as_str().ok_or("缺少目标日期")?;
+// Reconcile against the independently captured, unadjusted target close.
+// A daily range can agree about the direction but disagree on the prices.
+pub(crate) fn against_target(source: &V, tracking: &V, bars: &V, t: Time, target: &V) -> Result<V> {
+    let mut result = assess(source, tracking, bars, t, true)?;
+    let day = source["plan"]["next"].as_str().ok_or("目标日期缺失")?;
+    if target["plan"]["day"] != day || records::verify_close(target, t)? != "verified" {
+        return Err("目标收盘档案无法复核".into());
+    }
+    let mut extra = 0;
+    for row in result["outcomes"].as_array_mut().ok_or("观察记录无效")? {
+        let code = row["symbol"].as_str().ok_or("标的缺失")?;
+        let quote = rows(&target["quotes"]["item"])
+            .iter()
+            .find(|q| q["thscode"] == code);
+        let candle = rows(&bars[code]).iter().find(|c| {
+            c[0].as_f64()
+                .and_then(|ms| stamp(&json!(ms as i64)))
+                .is_some_and(|at| date(at) == day)
+        });
+        let matched = quote.zip(candle).is_some_and(|(q, c)| {
+            [(2, "high_price"), (3, "low_price"), (4, "last_price")]
+                .iter()
+                .all(|(i, k)| {
+                    c[*i]
+                        .as_f64()
+                        .zip(q[*k].as_f64())
+                        .is_some_and(|(x, y)| (x - y).abs() <= 0.010001)
+                })
+        });
+        row["target_prices_match"] = json!(matched);
+        if !matched {
+            if row["review"] != true {
+                extra += 1;
+            }
+            row["review"] = json!(true);
+            row["sufficient"] = json!(false);
+            if row["reason"].is_null() {
+                row["reason"] = json!("目标日收盘与日线缺失或高低收不一致");
+            }
+        }
+    }
+    if extra > 0 {
+        result["review_ready"] = json!(false);
+        result["discrepancies"] =
+            json!(result["discrepancies"].as_u64().unwrap_or_default() + extra);
+    }
+    Ok(result)
+}
+
+pub(crate) fn tracking(target: &str, t: Time) -> Result<V> {
     let day = parse_day(target)?;
     let path = format!("state/{target}-tracking.json");
     let file = std::path::Path::new(&path);
-    let tracking = if day > t.date_naive() || (!file.is_symlink() && !file.try_exists()?) {
-        V::Null
-    } else {
-        serde_json::from_str(&provider::read_limited(file, 4_194_304)?)?
-    };
+    if day > t.date_naive() || (!file.is_symlink() && !file.try_exists()?) {
+        return Ok(V::Null);
+    }
+    Ok(serde_json::from_str(&provider::read_limited(
+        file, 4_194_304,
+    )?)?)
+}
+
+pub fn from_close(close: &V, t: Time) -> Result<V> {
+    let target = close["plan"]["next"].as_str().ok_or("缺少目标日期")?;
+    let day = parse_day(target)?;
+    let tracking = tracking(target, t)?;
     let target_close = if day == t.date_naive() && t.hour() >= 15 {
         records::lookup_close(Some(target))?
     } else {
@@ -241,13 +296,17 @@ pub fn from_close(close: &V, t: Time) -> Result<V> {
     } else {
         V::Null
     };
-    let mut report = assess(close, &tracking, &bars, t, end)?;
     // History can describe a quote without authorizing a new model task.
     let source = records::verify_close(close, t).unwrap_or("invalid");
-    let target_ok = t.hour() < 15
-        || target_close
-            .as_ref()
-            .is_some_and(|v| matches!(records::verify_close(v, t), Ok("verified")));
+    let verified = target_close
+        .as_ref()
+        .filter(|v| matches!(records::verify_close(v, t), Ok("verified")));
+    let target_ok = t.hour() < 15 || verified.is_some();
+    let mut report = if let Some(target) = verified {
+        against_target(close, &tracking, &bars, t, target)?
+    } else {
+        assess(close, &tracking, &bars, t, end)?
+    };
     report["source_proof"] = json!(source);
     report["model_ready"] = json!(
         report["review_ready"] == true

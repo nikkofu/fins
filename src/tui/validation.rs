@@ -18,6 +18,18 @@ fn reason(v: &V) -> &'static str {
     }
 }
 impl App {
+    pub(super) fn load_forward(&mut self) {
+        let report = if self.demo_time.is_some() {
+            json!({"experiment":"合成演示","frozen_day":"20260610","recorded":1,"missing":0,
+              "excluded":0,"no_candidates":0,"matched":0,"candidates":2,"review":0,"waiting":1,
+              "coverage":"演示只使用合成收盘记录。","limitations":"不表示成交或收益。",
+              "days":[{"day":"20260612","target":"20260615","state":"waiting"}]})
+        } else {
+            crate::validation::forward::report(None)
+                .unwrap_or_else(|_|json!({"error":"无法核验实验归档。请用 ./start.sh validate --check 核对原始输入和日期。"}))
+        };
+        self.forward = Some(report);
+    }
     pub(super) fn show_experiment(&self, selected: usize) -> Page {
         let r = &self.experiment;
         let mut p = Page::default();
@@ -28,7 +40,7 @@ impl App {
         };
         p.head.push((
             TEAL,
-            format!("历史验证 · {label}    v 切换区间    Enter 返回"),
+            format!("历史验证 · {label}    v 切换区间    f 前向观察    Enter 返回"),
         ));
         if let Some(error) = r["error"].as_str() {
             p.head.push((RED, error.into()));

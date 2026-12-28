@@ -82,6 +82,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"\r","腾讯 · 备用日线")
         check(b"\r","开高低收核对 1 日")
         check(b"6","策略")
+        check(b"f","无法核验实验归档")
+        check(b"f","Enter 查看历史验证")
         check(b"\r","买入日行情缺失")
         check(b"v","训练段")
         check(b"\r","Enter 查看历史验证")
@@ -190,6 +192,8 @@ with tempfile.TemporaryDirectory() as tmp:
         for k,label in enumerate(["演示事件","演示热榜","模拟资金样本","候选 2"],3):
             check(str(k).encode(),label)
             if k==3:check(b"j","单次预留 2000 Token")
+        check(b"f",("T+1 前向观察","等待目标日","演示只使用合成收盘记录"))
+        check(b"\x1b","候选 2")
         check(b"b","T+1 收盘简报")
         check(b"b","候选 2")
         check(b"\r","留出段")

@@ -68,6 +68,7 @@ impl App {
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
                 "用量页 w 七日汇总，r 重读。[ 前一天  ] 后一天  t 今天".into(),
                 "策略页 Enter 查看历史验证，v 切换训练段 / 留出段".into(),
+                "策略页 f 核对实验归档后的真实观察，r 重读，Esc 返回".into(),
                 "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
                 "行情页 Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
@@ -80,6 +81,18 @@ impl App {
         }
         if let Some(report) = &self.week {
             return week::page(report, selected);
+        }
+        if let Some(report) = &self.forward {
+            p.head.push((
+                TEAL,
+                "T+1 前向观察   f / Esc 返回   r 重读   PgUp/Dn 滚动".into(),
+            ));
+            if let Some(why) = report["error"].as_str() {
+                p.detail.push(why.into());
+            } else {
+                p.detail = crate::validation::forward::lines(report);
+            }
+            return p;
         }
         if self.show_brief {
             p.head
@@ -578,7 +591,7 @@ impl App {
                 p.head.push((
                     TEAL,
                     format!(
-                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证   b 简报",
+                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证   b 简报   f 前向观察",
                         val(&plan["next"]),
                         rows(&plan["plans"]).len()
                     ),

@@ -277,6 +277,7 @@ struct App {
     history: Vec<V>,
     closing: V,
     show_brief: bool,
+    forward: Option<V>,
     brief: V,
     account: V,
     experiment: V,
@@ -401,6 +402,7 @@ impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
         self.week = None;
+        self.forward = None;
         self.show_brief = false;
         self.chart = None;
         self.sources = None;
@@ -542,7 +544,25 @@ pub fn launch(mode: &str) -> Result<()> {
             continue;
         }
         match k.code {
+            Key::Char('f') if app.tab == 5 && !app.help => {
+                app.scroll = 0;
+                app.index = 0;
+                app.query.clear();
+                app.show_brief = false;
+                if app.forward.take().is_none() {
+                    app.load_forward();
+                }
+            }
+            Key::Esc | Key::Enter if !app.help && app.forward.is_some() => {
+                app.forward = None;
+                app.scroll = 0;
+                app.index = 0;
+                app.reload_local();
+            }
+            Key::Char('r') if app.forward.is_some() && !app.help => app.load_forward(),
+            Key::Char('v' | '/') if app.forward.is_some() => (),
             Key::Char('b') if matches!(app.tab, 5 | 7) && !app.help => {
+                app.forward = None;
                 app.show_brief = !app.show_brief;
                 app.scroll = 0;
                 app.index = 0;
