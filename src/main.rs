@@ -77,6 +77,13 @@ fn checked_config(c: Config) -> Result<Config> {
 }
 fn fetch(path: &str, key: &str) -> Result<V> {
     records::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut cause = records::requests::Issue::Client;
+    let reply = perform(path, key, &mut cause);
+    records::requests::record(path, reply.is_err().then_some(cause));
+    reply
+}
+fn perform(path: &str, key: &str, cause: &mut records::requests::Issue) -> Result<V> {
+    use records::requests::Issue;
     let mut child = Command::new("/usr/bin/curl")
         .env_remove("FUYAO_API_KEY")
         .args([
@@ -95,14 +102,18 @@ fn fetch(path: &str, key: &str) -> Result<V> {
             &format!("https://fuyao.aicubes.cn/api/{path}"),
         ])
         .stdin(Stdio::piped())
+        .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
     writeln!(child.stdin.take().unwrap(), "X-api-key: {key}")?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
-        return Err("网络请求失败".into());
+        *cause = Issue::curl(out.status.code());
+        return Err(cause.message().into());
     }
-    let v: V = serde_json::from_slice(&out.stdout)?;
+    *cause = Issue::Payload;
+    let v: V = serde_json::from_slice(&out.stdout).map_err(|_| Issue::Payload.message())?;
+    *cause = Issue::Provider;
     match v["code"].as_i64() {
         Some(0) => Ok(v["data"].clone()),
         Some(4001)
@@ -111,6 +122,7 @@ fn fetch(path: &str, key: &str) -> Result<V> {
                 .unwrap_or("")
                 .contains("daily_limited") =>
         {
+            *cause = Issue::Quota;
             fs::write("state/quota", date(now()))?;
             Err("日额度耗尽".into())
         }

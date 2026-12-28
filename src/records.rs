@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod requests;
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static CLI_PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -35,7 +36,7 @@ pub fn sample(
         .ok()
         .and_then(|x| String::from_utf8(x.stdout).ok()?.trim().parse::<u64>().ok());
     let peak = CLI_PEAK.swap(0, Ordering::Relaxed);
-    let line = json!({"build":env!("FINS_BUILD"),"next_delay_s":delay,"pid":std::process::id(),"degraded":degraded,"cli_peak_kib":(peak>0).then_some(peak),"history_bytes":fs::metadata("state/history.json").ok().map(|v|v.len()),"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
+    let line = json!({"by_source":requests::take(),"build":env!("FINS_BUILD"),"next_delay_s":delay,"pid":std::process::id(),"degraded":degraded,"cli_peak_kib":(peak>0).then_some(peak),"history_bytes":fs::metadata("state/history.json").ok().map(|v|v.len()),"at":now().to_rfc3339(),"rss_kib":rss,"requests":REQUESTS.load(Ordering::Relaxed)-requests,"elapsed_ms":start.elapsed().as_millis(),"success":ok});
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -105,7 +106,7 @@ fn health_summary(points: &[V]) -> V {
         .div_ceil(100)
         .checked_sub(1)
         .and_then(|i| samples.get(i));
-    json!({"samples":points.len(),"first":points.first().map(|v|&v["at"]),
+    json!({"request_summary":requests::summary(points),"samples":points.len(),"first":points.first().map(|v|&v["at"]),
           "last":points.last().map(|v|&v["at"]),
           "failures":points.iter().filter(|v|v["success"]==false).count(),
           "degraded":points.iter().filter(|v|v["degraded"]==true).count(),

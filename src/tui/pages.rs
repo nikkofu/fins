@@ -688,6 +688,7 @@ impl App {
                     "── 独立采样窗口 · 与滚动统计分开核对".into(),
                 ];
                 p.detail.extend(self.coverage.clone());
+                p.detail.extend(records::requests::lines(h));
                 p.detail.push(
                     "样本进度不代表验收通过。用 scripts/soak.py --report 查看完整核验。".into(),
                 );
