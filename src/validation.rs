@@ -376,11 +376,11 @@ pub fn run() -> Result<()> {
     match args.as_slice() {
         [op, rest @ ..] if op == "--opening" => return opening::run(rest),
         [op] if op == "--check" => {
-            println!("{}", check_current()?);
+            outln!("{}", check_current()?);
             return Ok(());
         }
         [op, id] if op == "--reproduce" => {
-            println!("{}", reproduce(id)?);
+            outln!("{}", reproduce(id)?);
             return Ok(());
         }
         [op] if op == "--list" => {
@@ -391,7 +391,7 @@ pub fn run() -> Result<()> {
                     .collect::<Vec<_>>();
                 entries.sort();
                 for id in entries.iter().rev() {
-                    println!("{id}")
+                    outln!("{id}")
                 }
             }
             return Ok(());
@@ -436,7 +436,7 @@ pub fn run() -> Result<()> {
             report[k].as_object_mut().unwrap().remove(key);
         }
     }
-    println!("{report}");
+    outln!("{report}");
     Ok(())
 }
 #[test]

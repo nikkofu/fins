@@ -226,13 +226,13 @@ pub(crate) fn run(c: &Config) -> Result<()> {
     let files = list(c, &flags, details)?;
     let failures = files.iter().filter(|v| v["state"] == "invalid").count();
     if json_output {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&json!({"read_only":true,"authorization_verified":false,
             "invalid":failures,"sources":files}))?
         );
     } else {
-        println!("FINS  /  资金预检   只读 · 未核实授权 · 无金额输出");
+        outln!("FINS  /  资金预检   只读 · 未核实授权 · 无金额输出");
         for f in &files {
             let state = match f["state"].as_str() {
                 Some("invalid") => "异常",
@@ -240,32 +240,32 @@ pub(crate) fn run(c: &Config) -> Result<()> {
                 Some("partial") => "部分",
                 _ => "字段齐全",
             };
-            print!("[{state}] {}", clean(&f["kind"]));
+            out_text!("[{state}] {}", clean(&f["kind"]));
             if f["expected_path"].is_string() {
-                println!("   {}", clean(&f["expected_path"]));
+                outln!("   {}", clean(&f["expected_path"]));
                 continue;
             }
             if f["reason"].is_string() {
-                println!("   {}", clean(&f["reason"]));
+                outln!("   {}", clean(&f["reason"]));
                 continue;
             }
             let latency = f["age_seconds"]
                 .as_i64()
                 .map(|a| format!("时间差 {a} 秒"))
                 .unwrap_or("日级 · 延迟未知".into());
-            println!("   {}   {latency}", clean(&f["asof"]));
-            println!("       {}", clean(&f["basis"]));
+            outln!("   {}   {latency}", clean(&f["asof"]));
+            outln!("       {}", clean(&f["basis"]));
             let counts = rows(&f["fields"])
                 .iter()
                 .map(|v| format!("{} {}/{}", clean(&v["name"]), v["present"], v["expected"]))
                 .collect::<Vec<_>>();
-            println!("       {}", counts.join("   "));
+            outln!("       {}", counts.join("   "));
             if let Some(msg) = f["refresh"].as_str() {
-                println!("       {msg}");
+                outln!("       {msg}");
             }
             if details {
                 for gap in rows(&f["gaps"]) {
-                    println!(
+                    outln!(
                         "       {}   {}{}缺失",
                         clean(&gap["symbol"]),
                         clean(&gap["tier"]),
@@ -274,7 +274,7 @@ pub(crate) fn run(c: &Config) -> Result<()> {
                 }
             }
         }
-        println!("只有明确执行 import 系列命令才写入。零值计入覆盖，空值保留未知。");
+        outln!("只有明确执行 import 系列命令才写入。零值计入覆盖，空值保留未知。");
     }
     if failures > 0 {
         return Err("存在未通过预检的文件，原始资料未改动".into());

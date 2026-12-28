@@ -289,7 +289,7 @@ pub fn run(c: &Config) -> Result<()> {
             let _ = workers.try_send(socket);
         }
     });
-    println!("Fins  http://{HOST}   Ctrl+C 停止");
+    outln!("Fins  http://{HOST}   Ctrl+C 停止");
     if env::var_os("FINS_HEADLESS").is_none() {
         let _ = Command::new("/usr/bin/open")
             .env_remove("FUYAO_API_KEY")

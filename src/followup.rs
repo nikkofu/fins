@@ -268,10 +268,10 @@ pub fn cli() -> Result<()> {
     let close = records::close(day.map(String::as_str))?;
     let result = from_close(&close, now())?;
     if args.iter().any(|v| v == "--json") {
-        println!("{result}");
+        outln!("{result}");
         return Ok(());
     }
-    println!(
+    outln!(
         "{} → {}   {}   {} 只",
         clean(&result["source_day"]),
         clean(&result["target_day"]),
@@ -279,7 +279,7 @@ pub fn cli() -> Result<()> {
         rows(&result["outcomes"]).len()
     );
     for item in rows(&result["outcomes"]) {
-        println!(
+        outln!(
             "{}   轮询 {}   日线 {}  {}",
             clean(&item["symbol"]),
             clean(&item["observed"]),
@@ -295,7 +295,7 @@ pub fn cli() -> Result<()> {
             }
         )
     }
-    println!("仅核验观察记录，不代表成交。");
+    outln!("仅核验观察记录，不代表成交。");
     Ok(())
 }
 

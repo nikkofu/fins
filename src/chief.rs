@@ -224,14 +224,14 @@ pub fn cli() -> Result<()> {
     let v: V = serde_json::from_str(&fs::read_to_string("state/chief.json")?)?;
     let args = env::args().skip(2).collect::<Vec<_>>();
     if args.is_empty() {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        outln!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     let [id, choice] = args.as_slice() else {
         return Err("chief 事件ID approve|reject".into());
     };
     approval::decide(&v, id, choice, now())?;
-    println!("已记录研究决定，下次采集生效，不涉及交易");
+    outln!("已记录研究决定，下次采集生效，不涉及交易");
     Ok(())
 }
 #[cfg(test)]

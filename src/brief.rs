@@ -268,11 +268,11 @@ pub fn cli() -> Result<()> {
     }
     let report = load(args.first().map(String::as_str))?;
     if json {
-        println!("{report}");
+        outln!("{report}");
     } else {
-        println!("FINS  /  T+1 收盘简报");
+        outln!("FINS  /  T+1 收盘简报");
         for line in lines(&report) {
-            println!("{line}");
+            outln!("{line}");
         }
     }
     Ok(())

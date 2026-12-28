@@ -406,7 +406,7 @@ pub fn cli(c: &Config) -> Result<()> {
                 for field in ["levels", "values", "source"] {
                     view.as_object_mut().unwrap().remove(field);
                 }
-                println!("{}", serde_json::to_string_pretty(&view)?);
+                outln!("{}", serde_json::to_string_pretty(&view)?);
                 return Ok(());
             }
             save(
@@ -416,7 +416,7 @@ pub fn cli(c: &Config) -> Result<()> {
         }
         _ => return Err("flows [import|verify|import-levels|verify-levels 文件路径]".into()),
     }
-    println!("{}", serde_json::to_string_pretty(&snapshot(c))?);
+    outln!("{}", serde_json::to_string_pretty(&snapshot(c))?);
     Ok(())
 }
 #[test]

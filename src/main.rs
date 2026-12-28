@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[macro_use]
+mod output;
 mod agents;
 mod audit;
 mod breadth;
@@ -384,7 +386,7 @@ fn main() -> Result<()> {
         return diagnostics::doctor();
     }
     if mode == "version" {
-        println!("{}", env!("FINS_BUILD"));
+        outln!("{}", env!("FINS_BUILD"));
         return Ok(());
     }
     if matches!(mode.as_str(), "usage" | "tui") {
@@ -411,7 +413,7 @@ fn main() -> Result<()> {
     }
     if mode == "demo" {
         let t = "2026-06-12T15:10:00+08:00".parse()?;
-        println!("【模拟数据】\n{}", analyze(&c, &demo(&c, t), t)?.0);
+        outln!("【模拟数据】\n{}", analyze(&c, &demo(&c, t), t)?.0);
         return Ok(());
     }
     fs::create_dir_all("state")?;
@@ -429,8 +431,8 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "chief" => chief::cli()?,
         "paper" => paper::run(&c)?,
-        "breadth" => println!("{}", breadth::scan()?),
-        "study" => println!(
+        "breadth" => outln!("{}", breadth::scan()?),
+        "study" => outln!(
             "{}",
             replay::study(
                 &c,
@@ -440,29 +442,29 @@ fn main() -> Result<()> {
         ),
         "memory" => {
             for entry in records::recent(env::args().nth(2).as_deref())? {
-                println!("{entry}")
+                outln!("{entry}")
             }
         }
-        "health" => println!("{}", records::health()?),
+        "health" => outln!("{}", records::health()?),
         "close" => {
             let day = env::args().nth(2);
             let r = records::close(day.as_deref())?;
-            println!(
+            outln!(
                 "收盘证据 · {} · {}",
                 clean(&r["plan"]["day"]),
                 clean(&r["origin"])
             );
-            println!(
+            outln!(
                 "采集 {}   次日 {}   候选 {}",
                 clean(&r["captured"]),
                 clean(&r["plan"]["next"]),
                 rows(&r["plan"]["plans"]).len()
             );
             for x in rows(&r["plan"]["screens"]) {
-                println!("{}  {}", clean(&x["symbol"]), clean(&x["reason"]))
+                outln!("{}  {}", clean(&x["symbol"]), clean(&x["reason"]))
             }
             for x in rows(&r["plan"]["plans"]) {
-                println!(
+                outln!(
                     "{}  突破 {} · 失效 {}",
                     clean(&x["symbol"]),
                     x["trigger"],
@@ -470,10 +472,10 @@ fn main() -> Result<()> {
                 )
             }
             for x in rows(&r["plan"]["reasons"]) {
-                println!("{}", clean(x))
+                outln!("{}", clean(x))
             }
             if r["plan"]["screens"].is_null() {
-                println!("旧记录缺少当时的逐股筛选条件，未按现有配置推算。")
+                outln!("旧记录缺少当时的逐股筛选条件，未按现有配置推算。")
             }
         }
         "live" => live::run(&c)?,
@@ -490,7 +492,7 @@ fn main() -> Result<()> {
                 for line in std::io::BufReader::new(file).lines() {
                     let record: V = serde_json::from_str(&line?)?;
                     let plan = &record["plan"];
-                    println!(
+                    outln!(
                         "{} {}  候选 {}  {}  跟踪 {}",
                         clean(&record["time"]),
                         clean(&plan["phase"]),
@@ -506,17 +508,17 @@ fn main() -> Result<()> {
             let t = match stored["captured"].as_str() {
                 Some(x) => x.parse()?,
                 None => {
-                    println!("旧版记录缺少采集时间，按快照时间重算");
+                    outln!("旧版记录缺少采集时间，按快照时间重算");
                     stamp(&stored["inputs"]["quotes"]["timestamp"]).ok_or("缺少时间")?
                 }
             };
-            println!(
+            outln!(
                 "【离线重算 · 当前配置】\n{}",
                 analyze(&c, &stored["inputs"], t)?.0
             );
         }
-        "once" => println!("{}", cycle(&c)?.0),
-        "show" => println!("历史缓存\n{}", fs::read_to_string("state/latest.txt")?),
+        "once" => outln!("{}", cycle(&c)?.0),
+        "show" => outln!("历史缓存\n{}", fs::read_to_string("state/latest.txt")?),
         "review" => agents::manual_review()?,
         "run" => {
             env::var("FUYAO_API_KEY").map_err(|_| "请设置 FUYAO_API_KEY")?;
@@ -526,9 +528,12 @@ fn main() -> Result<()> {
                 match cycle(&c) {
                     Ok((r, seconds)) => {
                         if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                            print!("\x1b[2J\x1b[H")
+                            out_text!("\x1b[2J\x1b[H")
                         }
-                        println!("{r}下次采集约 {seconds} 秒后");
+                        if !output::write(format_args!("{r}下次采集约 {seconds} 秒后"), true)?
+                        {
+                            break;
+                        }
                         retry.reset();
                         delay = seconds
                     }

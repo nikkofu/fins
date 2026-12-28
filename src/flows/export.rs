@@ -145,6 +145,6 @@ pub(super) fn command(path: &str, c: &Config, import: bool) -> Result<()> {
     }
     report["imported"] = json!(import);
     report["authorization_verified"] = json!(false);
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    outln!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

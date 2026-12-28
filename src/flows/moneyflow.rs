@@ -142,7 +142,7 @@ pub(super) fn run(c: &Config, path: &str, selected: Option<&str>, import: bool) 
     if import {
         save(FILE, std::str::from_utf8(&bytes)?)?
     }
-    println!(
+    outln!(
         "{}",
         json!({"asof":parsed["asof"],"covered":parsed["covered"],"total":parsed["total"],
         "coverage":parsed["coverage"],"imported":import,"age_seconds":null,"unit":"CNY",

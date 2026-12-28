@@ -74,7 +74,7 @@ pub fn attach() -> Result<()> {
     if !matches_local(&view) {
         return Err("服务与本目录的快照不一致，请检查是否在更新或打开了其他项目".into());
     }
-    println!("复用已有 Fins 服务  http://{}/", live::HOST);
+    outln!("复用已有 Fins 服务  http://{}/", live::HOST);
     if env::var_os("FINS_HEADLESS").is_none()
         && !Command::new("/usr/bin/open")
             .env_remove("FUYAO_API_KEY")
@@ -103,20 +103,20 @@ pub fn doctor() -> Result<()> {
         "缺失或无效"
     };
     let has_file = Path::new(".env").is_file();
-    println!("FINS  /  本机诊断   客户端 {}", env!("FINS_BUILD"));
-    println!(
+    outln!("FINS  /  本机诊断   客户端 {}", env!("FINS_BUILD"));
+    outln!(
         "配置 {settings}   .env {}（不检查内容或钥匙串）",
         if has_file { "存在" } else { "未发现" }
     );
     let state = |on| if on { "运行中" } else { "未运行" };
-    println!(
+    outln!(
         "托管 {}   采集 {}   采样 {}",
         state(owner),
         state(writer),
         state(sampler)
     );
     if !writer {
-        println!(
+        outln!(
             "未检测到本目录采集锁。启动研究台请执行 ./start.sh，离线查看请执行 ./start.sh tui --offline"
         );
         return Ok(());
@@ -135,16 +135,16 @@ pub fn doctor() -> Result<()> {
         Some(s) if s.starts_with("启动中") => "启动中",
         _ => "数据降级或采集失败",
     };
-    println!(
+    outln!(
         "服务 {agent}   {status}   快照匹配 {}   下轮 {}",
         if matches { "是" } else { "否" },
         next.format("%m-%d %H:%M:%S")
     );
     if let Some(at) = capture {
-        println!("最近采集 {}", at.format("%Y-%m-%d %H:%M:%S %:z"))
+        outln!("最近采集 {}", at.format("%Y-%m-%d %H:%M:%S %:z"))
     }
     if agent != env!("FINS_BUILD") {
-        println!("客户端与服务版本不同。固定版本验收期间无需替换服务。")
+        outln!("客户端与服务版本不同。固定版本验收期间无需替换服务。")
     }
     if !matches || !fresh {
         return Err("请检查当前目录、服务截止时间和 state/session.log".into());
@@ -238,33 +238,33 @@ pub fn status() -> Result<()> {
     let t = now();
     let writer = busy("state/writer.lock")?;
     let sampler = busy("state/soak.lock")?;
-    println!(
+    outln!(
         "FINS  /  后台状态   上海时间 {}",
         t.format("%m-%d %H:%M:%S")
     );
     let mut build = None;
     if !writer {
-        println!("服务   本目录未检测到采集进程");
+        outln!("服务   本目录未检测到采集进程");
     } else if let Ok(view) = fetch() {
         if matches_local(&view) {
             for line in service_status(&view, t) {
-                println!("{line}");
+                outln!("{line}");
             }
             build = Some(clean(&view["build"]));
         } else {
-            println!("服务   正在启动或本机快照不匹配，请运行 ./start.sh doctor");
+            outln!("服务   正在启动或本机快照不匹配，请运行 ./start.sh doctor");
         }
     } else {
-        println!("服务   采集锁已占用，研究台未响应，请运行 ./start.sh doctor");
+        outln!("服务   采集锁已占用，研究台未响应，请运行 ./start.sh doctor");
     }
     let state = if sampler { "运行中" } else { "未运行" };
-    println!("采样   {state}");
+    outln!("采样   {state}");
     let details = tui::active_window(build.as_deref());
     for line in details.iter().take(5) {
-        println!("       {line}");
+        outln!("       {line}");
     }
     if details.len() > 1 {
-        println!("详情   ./start.sh tui health    最终结论以整窗报告为准");
+        outln!("详情   ./start.sh tui health    最终结论以整窗报告为准");
     }
     Ok(())
 }

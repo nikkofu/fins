@@ -207,7 +207,7 @@ pub fn manual_review() -> Result<()> {
     if let Some(kind) = result.failure {
         return Err(provider::describe(kind).unwrap_or("复核失败").into());
     }
-    println!("{}", result.answer);
+    outln!("{}", result.answer);
     eprintln!(
         "手动复核 · 本次已报 Token {} · 不计入自动调度预算",
         result.usage["total"]

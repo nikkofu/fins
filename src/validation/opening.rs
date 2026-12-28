@@ -162,17 +162,18 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     }
     let r = report(id, details)?;
     if json_output {
-        println!("{}", serde_json::to_string_pretty(&r)?);
+        outln!("{}", serde_json::to_string_pretty(&r)?);
         return Ok(());
     }
-    println!(
+    outln!(
         "FINS  /  开盘价对照   每边费用 {} bp   滑点 {} bp",
-        r["fee_bps"], r["slippage_bps"]
+        r["fee_bps"],
+        r["slippage_bps"]
     );
     let pp = |v: &V| v.as_f64().map(|n| format!("{n:+.3}")).unwrap_or("—".into());
     for (key, title) in [("train", "训练段"), ("holdout", "留出段")] {
         let b = &r[key];
-        println!(
+        outln!(
             "{title}   {} 至 {}   信号 {}   原配对 {}   开盘价配对 {}   新增 {}",
             clean(&b["first"]),
             clean(&b["last"]),
@@ -181,19 +182,20 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             b["matched"],
             b["additional_pairs"]
         );
-        println!(
+        outln!(
             "  相对基准 {} → {} 个百分点   变化 {} 个百分点",
             pp(&b["original_excess_pct"]),
             pp(&b["excess_pct"]),
             pp(&b["delta_pp"])
         );
-        println!(
+        outln!(
             "  事后检查 · 缺正成交量依据 {} 笔   含无波幅日 {} 笔",
-            b["paired_without_positive_volume"], b["paired_with_flat_day"]
+            b["paired_without_positive_volume"],
+            b["paired_with_flat_day"]
         );
         if details {
             for x in rows(&b["changes"]) {
-                println!(
+                outln!(
                     "  {}  {}  {} → {}",
                     clean(&x["signal"]),
                     clean(&x["symbol"]),
@@ -203,7 +205,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             }
         }
     }
-    println!("{}", r["limitations"].as_str().unwrap_or_default());
+    outln!("{}", r["limitations"].as_str().unwrap_or_default());
     Ok(())
 }
 

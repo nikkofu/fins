@@ -16,7 +16,7 @@ pub fn history(c: &Config) -> Result<()> {
             &key,
         )?;
         let bars = compact(&d);
-        println!("{s}  {} 根日线", bars.len());
+        outln!("{s}  {} 根日线", bars.len());
         if bars.is_empty() {
             return Err("日线为空，保留原缓存".into());
         }
@@ -91,7 +91,7 @@ pub fn render() -> Result<()> {
         "state/desk.html",
         &include_str!("../web/desk.html").replacen("/*DATA*/", &escape(&payload), 1),
     )?;
-    println!("已生成本地快照 state/desk.html");
+    outln!("已生成本地快照 state/desk.html");
     Ok(())
 }
 #[test]

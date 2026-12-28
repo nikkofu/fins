@@ -140,8 +140,8 @@ pub(crate) fn doctor() -> Result<()> {
     };
     audit::admission(&day, &state, s.daily_tokens.is_some())?;
     let calls = state["calls"].as_u64().ok_or("账本计数缺失")?;
-    println!("FINS  /  模型诊断   上海日期 {day}   只读 · 不启动模型");
-    println!(
+    outln!("FINS  /  模型诊断   上海日期 {day}   只读 · 不启动模型");
+    outln!(
         "日次数 {calls}/{}   剩余 {}   预留中 {} Token   并发上限 {}",
         s.daily_calls,
         s.daily_calls.saturating_sub(calls),
@@ -179,7 +179,7 @@ pub(crate) fn doctor() -> Result<()> {
                     "需核对事件、证据和审批"
                 }
             });
-        println!(
+        outln!(
             "{name} / {}   {}   最近 {last}   {before}",
             r.provider,
             if found {
@@ -188,15 +188,17 @@ pub(crate) fn doctor() -> Result<()> {
                 "未找到可执行文件"
             }
         );
-        println!(
+        outln!(
             "  TTL {} 秒   超时 {} 秒   提供方并发上限 {}",
-            r.ttl, r.timeout, s.limits[&r.provider]
+            r.ttl,
+            r.timeout,
+            s.limits[&r.provider]
         );
     }
     if enabled == 0 {
-        println!("未启用自动模型，仅使用本地研究规则。");
+        outln!("未启用自动模型，仅使用本地研究规则。");
     }
-    println!(
+    outln!(
         "依据磁盘配置和当日账本。文件存在不代表授权与网络正常，正在运行的服务可能仍使用旧配置。"
     );
     Ok(())

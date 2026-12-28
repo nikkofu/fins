@@ -150,11 +150,11 @@ pub fn run(c: &Config) -> Result<()> {
     if args.is_empty() || args == ["audit"] {
         let a = account()?;
         if args.is_empty() {
-            println!("仅模拟 · 金额单位分 · 未计费用与滑点\n{a}");
+            outln!("仅模拟 · 金额单位分 · 未计费用与滑点\n{a}");
         } else {
             let n = rows(&a["fills"]).len();
             let checked = reconcile(&a, now())?;
-            println!(
+            outln!(
                 "仅模拟 · 现金、持仓与锁定重算一致 · 共 {n} 笔 · 有报价依据 {checked} 笔 · 旧记录无报价依据 {} 笔",
                 n - checked
             );
@@ -182,7 +182,7 @@ pub fn run(c: &Config) -> Result<()> {
         return Err("模拟账本超过 32 MiB，未写入".into());
     }
     save(PATH, &raw)?;
-    println!("仅模拟 · 金额单位分 · 未计费用与滑点\n{a}");
+    outln!("仅模拟 · 金额单位分 · 未计费用与滑点\n{a}");
     Ok(())
 }
 

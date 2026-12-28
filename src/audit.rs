@@ -208,7 +208,7 @@ pub(crate) fn terminal_snapshot(day: &str, state: &V) -> Result<V> {
 }
 pub fn run(day: &str) -> Result<()> {
     let result = read(day)?;
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    outln!("{}", serde_json::to_string_pretty(&result)?);
     if result["integrity"]["state"] == "conflict" {
         return Err(warning(&result).unwrap_or("调用账本不一致").into());
     }
