@@ -1074,6 +1074,45 @@ mod simulation {
             history.borrow().last().unwrap()["items"][7]["status"],
             "人工驳回"
         );
+        // Repeated captures of a single decision still have distinct evidence.
+        let close_path = format!("state/{}-close.json", date(stamp));
+        let review_path = format!("state/{}-close-review.json", date(stamp));
+        let log_path = format!("state/{}-chief.jsonl", date(stamp));
+        let old: V = serde_json::from_slice(&fs::read(&close_path).unwrap()).unwrap();
+        let original_log = fs::read(&log_path).unwrap();
+        assert!(chief::closing::counter(&old).unwrap().is_some());
+        let again = stamp + Duration::seconds(30);
+        process_snapshot(&c, demo(&c, again), again).unwrap();
+        let mut refreshed = desk::payload().unwrap();
+        refreshed["goal"] = json!(c.goal);
+        refreshed["due"] = json!((again + Duration::seconds(300)).timestamp_millis());
+        dispatch_at(&local, &refreshed, &display, &|| true, again).unwrap();
+        let repeated = history.borrow().last().unwrap().clone();
+        assert_eq!(repeated["chief"]["id"], id);
+        assert_eq!(repeated["items"][7]["status"], "人工驳回");
+        assert_eq!(fs::read(&log_path).unwrap(), original_log);
+        let close: V = serde_json::from_slice(&fs::read(&close_path).unwrap()).unwrap();
+        assert!(chief::closing::counter(&old).is_err());
+        assert_eq!(
+            chief::closing::counter(&close).unwrap().as_deref(),
+            mission["counter"].as_str()
+        );
+        let valid_review = fs::read(&review_path).unwrap();
+        let day = date(again);
+        let replay = brief::load_at(Some(&day), again + Duration::days(1)).unwrap();
+        assert_eq!(replay["counter_proof"], "replayed");
+        assert_eq!(replay["counter"], mission["counter"]);
+        assert_eq!(replay["read_only"], true);
+        assert_eq!(fs::read(&review_path).unwrap(), valid_review);
+        fs::write(&review_path, "broken").unwrap();
+        let invalid = brief::load_at(Some(&day), again).unwrap();
+        assert_eq!(invalid["counter_proof"], "mismatch");
+        assert!(invalid["counter"].is_null());
+        fs::write(&review_path, &valid_review).unwrap();
+        let mut degraded = refreshed.clone();
+        degraded["plan"]["confirmed"] = json!(false);
+        chief::closing::store(&degraded, &repeated["chief"], again).unwrap();
+        assert_eq!(fs::read(&review_path).unwrap(), valid_review);
         // Even with identical candidates, a new threshold needs a new decision.
         fs::write("fins.toml", &edited).unwrap();
         let changed = config().unwrap();

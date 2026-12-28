@@ -1,5 +1,6 @@
 use super::*;
 mod approval;
+pub(crate) mod closing;
 #[cfg(test)]
 pub(crate) use approval::decide;
 use std::io::BufRead;
@@ -207,6 +208,7 @@ pub fn record(d: &V, routes: &V, t: Time) -> Result<V> {
             Err(e) => return Err(e.into()),
         }
     }
+    closing::store(d, &event, t)?;
     save("state/chief.json", &event.to_string())?;
     Ok(event)
 }

@@ -67,12 +67,9 @@ fn archived_counter(close: &V) -> Option<String> {
             && scope["rules"] == plan["rules"]
             && scope["screens"] == plan["screens"]
             && entry["validation"] == scope["validation"]
-            && (entry["validation"].is_null()
-                || entry["validation"]["asof"].as_str().is_some_and(|d| {
-                    d.len() == 8
-                        && d < day
-                        && chrono::NaiveDate::parse_from_str(d, "%Y%m%d").is_ok()
-                }))
+            && scope["breadth"] == plan["breadth"]
+            && entry["quotes"] == close["quotes"]["timestamp"]
+            && chief::closing::historical(&entry["validation"], day)
         {
             answer = entry["counter"]
                 .as_str()
@@ -123,9 +120,9 @@ fn compose(close: &V, review: &V, proof: &str, counter: Option<String>) -> V {
         } else if review["confirmed_end"] != true {
             notes.push("目标日尚未完成核验，不推定全天结果。");
         }
-        if counter.is_none() {
-            notes.push("未匹配到同批次 Chief 反例，不引用后续实验。");
-        }
+    }
+    if verified && counter.is_none() {
+        notes.push("未匹配到同批次 Chief 反例，不引用后续实验。");
     }
     if review["error"].is_string() {
         notes.push("目标日跟踪记录异常，无法复核观察结果。");
@@ -140,22 +137,33 @@ fn compose(close: &V, review: &V, proof: &str, counter: Option<String>) -> V {
 }
 
 pub fn load(day: Option<&str>) -> Result<V> {
+    load_at(day, now())
+}
+pub(crate) fn load_at(day: Option<&str>, t: Time) -> Result<V> {
     if day.is_none() && !std::path::Path::new("state").try_exists()? {
         return Ok(V::Null);
     }
-    let t = now();
     let Some(close) = records::lookup_close(day)? else {
         return Ok(V::Null);
     };
     let proof = verify_close(&close, t)?;
     let review = followup::from_close(&close, t)
         .unwrap_or_else(|_| json!({"error":"invalid","phase":"待人工核对"}));
-    let counter = if proof == "verified" {
-        archived_counter(&close)
+    let (counter, origin) = if proof == "verified" {
+        match chief::closing::counter(&close) {
+            Ok(Some(text)) => (Some(text), "replayed"),
+            Ok(None) => match archived_counter(&close) {
+                Some(text) => (Some(text), "event"),
+                None => (None, "absent"),
+            },
+            Err(_) => (None, "mismatch"),
+        }
     } else {
-        None
+        (None, "legacy")
     };
-    Ok(compose(&close, &review, proof, counter))
+    let mut result = compose(&close, &review, proof, counter);
+    result["counter_proof"] = json!(origin);
+    Ok(result)
 }
 pub fn example(data: &V) -> V {
     compose(
@@ -252,7 +260,12 @@ pub fn lines(v: &V) -> Vec<String> {
         }
     }
     if let Some(counter) = v["counter"].as_str() {
-        out.push(format!("原批次反例  {counter}"));
+        let method = match v["counter_proof"].as_str() {
+            Some("replayed") => " · 独立复核重算一致",
+            Some("event") => " · 同时点事件",
+            _ => "",
+        };
+        out.push(format!("原批次反例{method}  {counter}"));
     }
     out.extend(rows(&v["notes"]).iter().map(clean));
     out.push("只读研究 · 观察不代表成交，不会触发审批、下单或模拟记账。".into());
