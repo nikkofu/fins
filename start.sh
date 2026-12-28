@@ -1,6 +1,8 @@
 #!/bin/bash
 set -eu
-export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
+if [[ -n ${HOME:-} ]]; then
+  export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
+fi
 umask 077
 cd "$(dirname "$0")"
 if [[ ${1:-} == acceptance ]]; then

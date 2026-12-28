@@ -38,6 +38,10 @@ if [[ $1 == attach ]];then exit "$SIMULATED_STATUS";fi
             for mode in ("tui","usage","review","status","doctor","version","validate","paper","demo","flows"):
                 self.assertEqual(launch(0,mode),(0,[mode+" none"]))
             self.assertEqual(launch(0,"validate","--refresh"),(0,["validate synthetic-only"]))
+            (d/"trace").write_text("")
+            subprocess.run([d/"start.sh","usage","--week","--json"],cwd=d,
+                           env={"PATH":"/usr/bin:/bin"},timeout=5,check=True)
+            self.assertEqual((d/"trace").read_text(),"usage none\n")
 
 
 if __name__=="__main__":

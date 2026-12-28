@@ -66,7 +66,7 @@ impl App {
                 "1–9 或 Tab、← → 切换页面".into(),
                 "↑ ↓ 或 j k 选择记录，Home / End 到首尾".into(),
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
-                "用量与档案页 [ 前一天  ] 后一天  t 今天".into(),
+                "用量页 w 七日汇总，r 重读。[ 前一天  ] 后一天  t 今天".into(),
                 "策略页 Enter 查看历史验证，v 切换训练段 / 留出段".into(),
                 "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
@@ -77,6 +77,9 @@ impl App {
                 "每 3 秒检查本机 feed。退出不会终止后台采集或发起模型调用。".into(),
             ];
             return p;
+        }
+        if let Some(report) = &self.week {
+            return week::page(report, selected);
         }
         if self.show_brief {
             p.head
@@ -187,8 +190,10 @@ impl App {
                     && a["captured"]
                         .as_str()
                         .is_some_and(|s| s.starts_with(&t.format("%Y-%m-%d").to_string()));
-                p.head
-                    .push((TEAL, format!("AI 用量   {}   [ ] 换日   t 今天", self.day)));
+                p.head.push((
+                    TEAL,
+                    format!("AI 用量   {}   [ ] 换日   t 今天   w 七日", self.day),
+                ));
                 if !self.err.is_empty() {
                     p.head.push((GOLD, self.err.clone()));
                     return p;

@@ -77,11 +77,11 @@ impl App {
                 TEAL,
                 format!(" {}/{}   ← → 翻页   ? 帮助", self.tab + 1, TABS.len()),
             ));
-            if self.tab == 1 && !self.help && self.err.is_empty() {
+            if self.tab == 1 && self.week.is_none() && !self.help && self.err.is_empty() {
                 let u = &self.usage;
                 let a = &self.data["agents"];
                 page.head = vec![
-                    (TEAL, format!("AI 用量  {}  [ ] 换日", self.day)),
+                    (TEAL, format!("AI 用量  {}  [ ] 换日   w 七日", self.day)),
                     (
                         BASE,
                         format!(
@@ -148,7 +148,7 @@ impl App {
                 .filter_map(|(i, (_, v))| {
                     let row_match = v.to_lowercase().contains(&query);
                     let model_match = self.tab == 1
-                        && clean(&self.usage["groups"][i]["model"])
+                        && clean(&self.week.as_ref().unwrap_or(&self.usage)["groups"][i]["model"])
                             .to_lowercase()
                             .contains(&query);
                     (row_match || model_match).then_some(i)

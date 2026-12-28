@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::Instant,
 };
-const ROLES: [&str; 11] = [
+pub(crate) const ROLES: [&str; 11] = [
     "chief",
     "market",
     "news",
@@ -553,11 +553,7 @@ fn dispatch_at(
         return Err("过期任务已丢弃".into());
     }
     let file = format!("state/{day}-agents.json");
-    let mut state: V = match fs::read_to_string(&file) {
-        Ok(raw) => serde_json::from_str(&raw)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"calls":0,"cache":{}}),
-        Err(e) => return Err(e.into()),
-    };
+    let mut state = audit::load_ledger(&day)?.unwrap_or_else(|| json!({"calls":0,"cache":{}}));
     audit::admission(&day, &state, s.daily_tokens.is_some())?;
     let mut total = state["tokens"].as_u64().unwrap_or(0);
     let mut known = state["known"].as_u64().unwrap_or(0);
@@ -785,7 +781,7 @@ fn dispatch_at(
             if !state["pending"][&id].is_null() {
                 return Err("调用编号冲突".into());
             }
-            state["pending"][&id] = json!({"role":name,"provider":r.provider,"model":r.model,"started":now().timestamp(),"reserved_tokens":reserve,"cost_units":(amount>0).then_some(amount)});
+            state["pending"][&id] = json!({"role":name,"provider":r.provider,"model":r.model,"thinking":r.thinking,"started":now().timestamp(),"reserved_tokens":reserve,"cost_units":(amount>0).then_some(amount)});
             in_flight.insert(i, id);
             state["calls"] = json!(calls + 1);
             board["calls"] = state["calls"].clone();

@@ -48,11 +48,9 @@ pub fn recent(role: Option<&str>) -> Result<Vec<V>> {
     let mut out = vec![];
     for n in 0..30 {
         let day = date(now() - Duration::days(n));
-        let path = format!("state/{day}-agents.json");
-        if !std::path::Path::new(&path).exists() {
+        let Some(data) = audit::load_ledger(&day)? else {
             continue;
-        }
-        let data: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+        };
         for item in rows(&data["history"]).iter().rev() {
             if role.is_none_or(|id| item["role"] == id) {
                 out.push(item.clone())

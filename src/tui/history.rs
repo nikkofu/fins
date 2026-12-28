@@ -34,9 +34,7 @@ fn read_history(day: &str) -> Result<Vec<V>> {
             events.push(event);
         }
     }
-    let path = format!("state/{day}-agents.json");
-    if std::path::Path::new(&path).is_file() {
-        let ledger: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+    if let Some(ledger) = audit::load_ledger(day)? {
         for entry in rows(&ledger["history"]) {
             let v = &entry["result"];
             let at = v["at"]

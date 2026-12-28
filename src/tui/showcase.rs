@@ -49,13 +49,13 @@ fn series(c: &Config, t: Time, quotes: &V) -> (V, V) {
     )
 }
 
-fn ledger(t: Time) -> V {
+pub(super) fn ledger(t: Time) -> V {
     let started = t.timestamp() - 120;
     let market = json!({"call_id":"1","started":started,"at":started+3,"ms":3024,"ok":true,
-        "provider":"codex","model":"demo","reserved_tokens":2000,"cost_units":null,
+        "provider":"codex","model":"demo","thinking":"low","answer":"合成演示","reserved_tokens":2000,"cost_units":null,
         "usage":{"input":640,"output":140,"cached":180,"total":780}});
     let sentiment = json!({"call_id":"2","started":started+3,"at":started+13,"ms":10000,"ok":false,
-        "provider":"agy","model":"demo","failure":"timeout","reserved_tokens":2000,"cost_units":null});
+        "provider":"agy","model":"demo","thinking":"low","failure":"timeout","reserved_tokens":2000,"cost_units":null});
     json!({"calls":2,"known":1,"reserved":2000,"tokens":780,"cost":0,
         "cache":{"market":market,"sentiment":sentiment},
         "history":[{"role":"market","result":market},{"role":"sentiment","result":sentiment}]})

@@ -72,6 +72,8 @@ with tempfile.TemporaryDirectory() as tmp:
                           env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
     try:
         check(None,"AI 用量")
+        check(b"w",("七日用量","旧账本或明细不足","0/7 天"))
+        check(b"\x1b","AI 用量")
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行","档案","模拟"],1):
             check(str(k).encode()," /   "+title)
         check(b"1","刷新未改善，保留原序列")
@@ -180,6 +182,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"j\r","调用超时")
         check(b"[","演示只提供")
         check(b"t","AI 用量")
+        check(b"w",("七日用量","单次峰值 780","可核对 1/7 天"))
+        check(b"j","其中超时 1")
+        check(b"[","没有可分组的调用记录")
+        check(b"t","单次峰值 780")
+        check(b"w","AI 用量")
         for k,label in enumerate(["演示事件","演示热榜","模拟资金样本","候选 2"],3):
             check(str(k).encode(),label)
             if k==3:check(b"j","单次预留 2000 Token")

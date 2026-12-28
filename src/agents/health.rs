@@ -131,13 +131,7 @@ pub(crate) fn doctor() -> Result<()> {
         settings(c.auto_review).map_err(|_| "agents.toml 配置无效，请检查提供方、参数与预算")?;
     let t = now();
     let day = date(t);
-    let path = format!("state/{day}-agents.json");
-    let state: V = match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"calls":0,"cache":{}}),
-        Err(e) => return Err(e.into()),
-        Ok(_) => serde_json::from_str(&provider::read_limited(Path::new(&path), 32 * 1024 * 1024)?)
-            .map_err(|_| "账本格式无效，未尝试调用")?,
-    };
+    let state = audit::load_ledger(&day)?.unwrap_or_else(|| json!({"calls":0,"cache":{}}));
     audit::admission(&day, &state, s.daily_tokens.is_some())?;
     let calls = state["calls"].as_u64().ok_or("账本计数缺失")?;
     outln!("FINS  /  模型诊断   上海日期 {day}   只读 · 不启动模型");

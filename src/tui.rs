@@ -21,6 +21,7 @@ mod pages;
 mod showcase;
 mod sources;
 mod validation;
+mod week;
 const TABS: [&str; 9] = [
     "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
 ];
@@ -289,6 +290,7 @@ struct App {
     help: bool,
     data: V,
     usage: V,
+    week: Option<V>,
     health: V,
     day: String,
     connected: bool,
@@ -398,6 +400,7 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        self.week = None;
         self.show_brief = false;
         self.chart = None;
         self.sources = None;
@@ -416,6 +419,7 @@ pub fn launch(mode: &str) -> Result<()> {
     let mut day = None;
     let mut demo_time = None;
     let mut json_mode = false;
+    let mut weekly = false;
     let mut offline = false;
     let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
@@ -423,6 +427,8 @@ pub fn launch(mode: &str) -> Result<()> {
             demo_time = Some(showcase::time());
         } else if opt == "--offline" {
             offline = true
+        } else if opt == "--week" && mode == "usage" {
+            weekly = true
         } else if opt == "--json" && mode == "usage" {
             json_mode = true
         } else if mode == "tui"
@@ -445,21 +451,27 @@ pub fn launch(mode: &str) -> Result<()> {
         {
             day = Some(opt)
         } else {
-            return Err("用法：usage [YYYYMMDD] [--json] 或 tui [页面] [--offline|--demo]".into());
+            return Err(
+                "用法：usage [YYYYMMDD] [--week] [--json] 或 tui [页面] [--offline|--demo]".into(),
+            );
         }
     }
     let reference = demo_time.unwrap_or_else(now);
     let day = day.unwrap_or_else(|| date(reference));
     let tty = stdout().is_terminal() && std::io::stdin().is_terminal();
-    if mode == "usage" && (json_mode || !tty) {
-        return audit::run(&day);
-    }
-    if !tty {
-        return Err("tui 需要交互终端".into());
-    }
     let parsed = chrono::NaiveDate::parse_from_str(&day, "%Y%m%d")?;
     if parsed > reference.date_naive() {
         return Err("不能查询未来用量".into());
+    }
+    if mode == "usage" && (json_mode || !tty) {
+        return if weekly {
+            audit::week::run(parsed)
+        } else {
+            audit::run(&day)
+        };
+    }
+    if !tty {
+        return Err("tui 需要交互终端".into());
     }
     let mut app = App {
         tab: initial,
@@ -471,6 +483,9 @@ pub fn launch(mode: &str) -> Result<()> {
     };
     if let Some(t) = app.demo_time {
         app.install_demo(t)?;
+    }
+    if weekly {
+        app.reload_week();
     }
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -567,6 +582,8 @@ pub fn launch(mode: &str) -> Result<()> {
                 }
             }
 
+            Key::Char('w') if app.tab == 1 && !app.help => app.switch_period(),
+            Key::Esc if app.week.is_some() => app.switch_period(),
             Key::Esc if app.expanded => {
                 app.expanded = false;
                 app.index = 0;
@@ -574,6 +591,7 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             Key::Esc => break,
             Key::Char('?') => app.help = !app.help,
+            Key::Char('r') if app.week.is_some() => app.reload_week(),
             Key::Char('r') => app.refresh(&mut tag),
             Key::Char(' ') => {
                 app.paused = !app.paused;
@@ -608,6 +626,7 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.scroll = 0;
                 app.query.clear();
             }
+            Key::Enter if app.week.is_some() => app.switch_period(),
             Key::Enter => {
                 if matches!(app.tab, 1 | 5 | 8) && !app.help {
                     app.expanded = !app.expanded;
@@ -631,6 +650,9 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.index = 0;
                 app.scroll = 0;
                 app.reload_day();
+                if app.week.is_some() {
+                    app.reload_week();
+                }
                 app.reload_local()
             }
             _ => (),

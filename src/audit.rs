@@ -1,6 +1,7 @@
 //! Read-only usage reconciliation. Never export prompts or model responses.
 use super::*;
 mod integrity;
+pub(crate) mod week;
 use std::collections::BTreeMap;
 
 pub fn validate(state: &V) -> Result<()> {
@@ -156,18 +157,34 @@ pub fn warning(report: &V) -> Option<&'static str> {
     }
 }
 
-fn ledger(day: &str) -> Result<V> {
+pub(crate) fn load_ledger(day: &str) -> Result<Option<V>> {
+    use std::io::Read;
     if day.len() != 8
         || !day.bytes().all(|b| b.is_ascii_digit())
         || chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_err()
     {
         return Err("用量日期必须为 YYYYMMDD".into());
     }
-    let data: V = serde_json::from_str(
-        &fs::read_to_string(format!("state/{day}-agents.json"))
-            .map_err(|_| "无法读取所选日期账本")?,
-    )?;
-    Ok(data)
+    let path = format!("state/{day}-agents.json");
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && m.len() <= LIMIT => (),
+        _ => return Err("无法读取所选日期账本".into()),
+    }
+    let mut raw = Vec::new();
+    fs::File::open(&path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > LIMIT {
+        return Err("所选账本过大".into());
+    }
+    serde_json::from_slice::<V>(&raw)
+        .map(Some)
+        .map_err(|_| "所选账本格式异常".into())
+}
+fn ledger(day: &str) -> Result<V> {
+    load_ledger(day)?.ok_or_else(|| "无法读取所选日期账本".into())
 }
 pub fn read(day: &str) -> Result<V> {
     summarize(day, &ledger(day)?)
