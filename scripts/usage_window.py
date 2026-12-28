@@ -13,6 +13,7 @@ def count(n):
 
 def totals():
     return dict(attempts=0, completed=0, failed=0, unfinished=0, superseded=0,
+                usable=0, timeouts=0, zero_receipts=0, failed_receipts=0,
                 receipts=0, unknown=0, input=None, output=None, cache_reads=None, cache_receipts=0,
                 token_total=None, reserved_at_end=None, unknown_reservations=0,
                 charged_units=None, priced=0, peak_tokens=None, comparable=0,
@@ -31,10 +32,17 @@ def accumulate(out, value, end, pending):
         out["completed"] += 1
         out["failed"] += int(value.get("ok") is False)
         out["superseded"] += int(value.get("superseded") is True)
+        out["timeouts"] += int(value.get("ok") is False and value.get("failure")=="timeout")
+        answer=value.get("answer")
+        if (value.get("ok") is True and value.get("superseded") is not True
+                and not value.get("failure") and isinstance(answer,str) and answer.strip()):
+            out["usable"]+=1
         usage = value.get("usage")
         if (isinstance(usage,dict) and all(count(usage.get(k)) for k in ("input","output","total"))
                 and usage["total"] >= usage["input"] + usage["output"]):
             out["receipts"] += 1
+            out["zero_receipts"] += int(usage["total"]==0)
+            out["failed_receipts"] += int(value.get("ok") is False)
             out["peak_tokens"] = max(out["peak_tokens"] or 0,usage["total"])
             if count(value.get("reserved_tokens")):
                 gap = max(0,usage["total"]-value["reserved_tokens"])

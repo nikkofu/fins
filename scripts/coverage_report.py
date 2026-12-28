@@ -195,7 +195,7 @@ def report(log, *, recovery=False):
             issues.append("unpinned_checks")
         if stats["max_gap_s"]>120:
             issues.append("probe_gap")
-        if stats["segments"]!=1:
+        if stats["segments"]>1 or (done is not None and stats["segments"]!=1):
             issues.append("process_change")
     if len(stats["builds"])>1 or stats["unlabeled_cycles"]:
         issues.append("version_review")

@@ -80,6 +80,23 @@ class UsageWindow(unittest.TestCase):
             self.assertIsNone(empty["above_reserve"])
             self.assertIsNone(empty["excess_tokens"])
 
+    def test_receipt_and_model_success_are_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            zero={"input":0,"output":0,"total":0}
+            def row(n,**fields):
+                return dict(result=dict(started=n,at=n+1,reserved_tokens=12,**fields))
+            hist=[row(2,ok=False,failure="timeout",usage=zero,answer="PRIVATE"),
+                  row(4,ok=False,failure="timeout"),row(6,ok=True,answer="PRIVATE"),
+                  row(8,ok=True,answer="PRIVATE",superseded=True),row(10,ok=True,answer=" "),
+                  row(12,ok=True,answer="PRIVATE",usage=zero)]
+            (root/"19700101-agents.json").write_text(json.dumps(dict(calls=len(hist),history=hist)))
+            report=report_usage(root,1,13)
+            stats=report["totals"]
+            self.assertEqual([stats[k] for k in ["usable","timeouts","failed","superseded","unfinished"]],[1,2,2,1,1])
+            self.assertEqual([stats[k] for k in ["receipts","failed_receipts","zero_receipts","token_total"]],[1,1,1,0])
+            self.assertNotIn("PRIVATE",json.dumps(report))
+
     def test_invalid_does_not_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

@@ -71,6 +71,28 @@ class Acceptance(unittest.TestCase):
         self.points[120]["browser_ok"]=False
         self.assertEqual(self.read(self.points)["gates"]["checks"]["state"],"review")
 
+    def test_all_failed_cli_cannot_pass_with_receipts(self):
+        row=self.bill["history"][0]["result"]
+        row.update(ok=False,answer="PRIVATE",failure="timeout",usage={"total":0,"input":0,"output":0})
+        self.bill["tokens"]=0
+        self.ledger.write_text(json.dumps(self.bill))
+        report=self.read(self.points)
+        self.assertEqual(report["status"],"review")
+        self.assertFalse(report["candidate_covered"])
+        self.assertEqual(report["gates"]["model"]["timeouts"],1)
+        self.assertEqual(report["gates"]["usage"]["zero_receipts"],1)
+        self.assertEqual(report["gates"]["usage"]["failed_receipts"],1)
+        self.assertEqual(report["gates"]["model"]["usable"],0)
+
+    def test_first_probe_can_precede_first_completed_collection(self):
+        for file in self.state.glob("*-health.jsonl"):
+            file.unlink()
+        starting=self.read(self.points[:1])
+        self.assertEqual(starting["gates"]["schedule"]["state"],"wait")
+        self.assertEqual(starting["status"],"wait")
+        ended=self.read(self.points)
+        self.assertEqual(ended["gates"]["schedule"]["state"],"review")
+
     def test_cross_day_resource_and_account_gates(self):
         result=self.read(self.points)
         self.assertEqual(result["status"],"pass")

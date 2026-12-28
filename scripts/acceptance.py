@@ -21,6 +21,7 @@ REASONS={
     "checks":"浏览器或模拟调度有失败、未固定版本或缺失小时",
     "build":"固定服务版本、发布副本或回归输入不匹配",
     "resources":"核对服务、浏览器、采样器与实际模型进程的内存证据",
+    "model":"窗口内已结束的模型任务没有可用回答，核对超时、失败和过期状态",
     "usage":"用量归属、日账本或回执不完整，检查对应日期的 usage",
     "time":"最近探测超时或时钟异常，核对采样进程和供电",
 }
@@ -148,8 +149,12 @@ def assess(root,requested=None,now=None):
     missing=not audit["attribution_complete"] or any(d["state"]!="matched" for d in accounts)
     usage=progress(conflict or (complete and (missing or totals["unfinished"] or totals["unknown_reservations"])))
     if usage=="pass" and (totals["unknown"] or totals["attempts"]==0):usage="partial"
+    model=progress(totals["completed"]>0 and totals["usable"]==0)
+    if model=="pass" and totals["usable"]!=totals["attempts"]:model="partial"
+    if model=="pass" and totals["attempts"]==0:model="partial"
+    add("model","模型响应",model,**{k:totals[k] for k in ("completed","usable","failed","timeouts","superseded")})
     add("usage","窗口模型用量",usage,days=accounts,attributed=audit["attribution_complete"],
-        **{k:totals[k] for k in ("attempts","receipts","unknown","unfinished","token_total",
+        **{k:totals[k] for k in ("attempts","receipts","unknown","unfinished","token_total","zero_receipts","failed_receipts",
                                 "reserved_at_end","above_reserve","comparable","largest_excess")})
     if summary["verdict"]=="review" and not result["actions"]:
         result["actions"].append("原始采样报告有异常，请核对 --report 输出")
@@ -161,6 +166,7 @@ def assess(root,requested=None,now=None):
     if not complete:result["actions"].append("保留原采样进程，等待固定窗口结束再核验")
     if unmeasured:result["actions"].append("采样器存在缺测，保留原记录并按进程分段复查")
     if totals["attempts"]==0:result["actions"].append("窗口内没有已归属的自动推理，不能核验实际模型开销")
+    if totals["failed_receipts"]:result["actions"].append("失败任务也可能有回执，不能用回执数量替代可用回答数")
     if totals["unknown"]:result["actions"].append("缺回执的用量未知，保留对应预留，不按零消耗结算")
     if result["candidate"]!=pin:result["actions"].append("本地客户端和受测版本不同，窗口结论只归属于所测构建")
     return result
@@ -180,7 +186,8 @@ def render(r):
             elif key=="checks":detail=f"浏览器 {g['browser']}/24   调度 {g['mock']}/24"
             elif key=="schedule":detail=f"{g['cycles']} 轮   失败 {g['failed']}   降级 {g['degraded']}   超期 {g['late']}"
             elif key=="resources":detail=f"服务 {value('service_peak_kib')}   采样器 {value('sampler_peak_kib')}   CLI {value('cli_peak_kib')}   浏览器 {value('browser_peak_kib')} KiB   采样器缺测 {g['unmeasured_sampler']} 条"
-            else:detail=f"启动 {g['attempts']}   有回执 {g['receipts']}   未结算 {g['unfinished']}   已报 Token {value('token_total')}   超预留 {value('above_reserve')}/{g['comparable']}"
+            elif key=="model":detail=f"已结束 {g['completed']}   可用 {g['usable']}   失败 {g['failed']}   其中超时 {g['timeouts']}   已失效 {g['superseded']}"
+            else:detail=f"启动 {g['attempts']}   有回执 {g['receipts']}   其中零用量 {g['zero_receipts']}   未结算 {g['unfinished']}   已报 Token {value('token_total')}   超预留 {value('above_reserve')}/{g['comparable']}"
             print(f"[{LABELS[g['state']]}] {g['label']}   {detail}")
     for action in r["actions"]:print("· "+action)
     print("只判断指定运行窗口。数据授权、交易研究和最终发布须另行审核。")
