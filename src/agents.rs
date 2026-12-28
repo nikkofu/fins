@@ -31,6 +31,8 @@ struct Route {
     ttl: i64,
     timeout: u64,
     #[serde(default)]
+    reserve_tokens: Option<u64>,
+    #[serde(default)]
     failure_cooldown: Option<FailureCooldown>,
 }
 
@@ -57,6 +59,11 @@ struct Settings {
     limits: Map<String, usize>,
     agents: Map<String, Route>,
 }
+impl Settings {
+    fn reservation(&self, route: &Route) -> u64 {
+        route.reserve_tokens.unwrap_or(self.reserve_tokens)
+    }
+}
 fn settings(legacy: bool) -> Result<Settings> {
     let text = match fs::read_to_string("agents.toml") {
         Ok(s) => s,
@@ -77,6 +84,7 @@ fn settings(legacy: bool) -> Result<Settings> {
                 thinking: String::new(),
                 ttl: 86400,
                 timeout: 90,
+                reserve_tokens: None,
                 failure_cooldown: None,
             },
         );
@@ -91,6 +99,9 @@ fn routes(s: &Settings) -> V {
             out[role] = json!({"provider":r.provider,"model":r.model,"thinking":r.thinking,"ttl":r.ttl,"timeout":r.timeout});
             if let Some(policy) = r.failure_cooldown {
                 out[role]["failure_cooldown"] = json!(policy);
+            }
+            if let Some(reserve) = r.reserve_tokens {
+                out[role]["reserve_tokens"] = json!(reserve);
             }
         }
     }
@@ -120,6 +131,8 @@ fn validate(s: &Settings) -> Result<()> {
             || !matches!(r.provider.as_str(), "codex" | "agy" | "opencode")
             || !matches!(s.limits.get(&r.provider), Some(1..=8))
             || !(1..=900).contains(&r.timeout)
+            || r.reserve_tokens
+                .is_some_and(|n| !(1..=10_000_000).contains(&n))
             || !(1..=86400).contains(&r.ttl)
             || r.failure_cooldown.is_some_and(|p| {
                 !(1..=500).contains(&p.after) || !(r.ttl..=86400).contains(&p.seconds)
@@ -200,6 +213,7 @@ pub fn manual_review() -> Result<()> {
         thinking: String::new(),
         ttl: 1,
         timeout: 120,
+        reserve_tokens: None,
         failure_cooldown: None,
     };
     let result = invoke("manual-review", &route, &report)
@@ -646,6 +660,7 @@ fn dispatch_at(
             row["thinking"] = json!(r.thinking);
             row["ttl"] = json!(r.ttl);
             row["timeout"] = json!(r.timeout);
+            row["reserve_tokens"] = json!(s.reservation(r));
             if ready && let Some(reason) = health::failure_pause(name, r, &state, now()) {
                 row["status"] = json!("连续失败冷却");
                 row["reason"] = json!(reason);
@@ -756,7 +771,8 @@ fn dispatch_at(
                 board["items"][i]["status"] = json!("预算已用完");
                 continue;
             }
-            reserved = reserved.saturating_add(s.reserve_tokens);
+            let reserve = s.reservation(r);
+            reserved = reserved.checked_add(reserve).ok_or("预留合计溢出")?;
             cost = cost.saturating_add(amount);
             state["reserved"] = json!(reserved);
             board["reserved"] = json!(reserved);
@@ -769,7 +785,7 @@ fn dispatch_at(
             if !state["pending"][&id].is_null() {
                 return Err("调用编号冲突".into());
             }
-            state["pending"][&id] = json!({"role":name,"provider":r.provider,"model":r.model,"started":now().timestamp(),"reserved_tokens":s.reserve_tokens,"cost_units":(amount>0).then_some(amount)});
+            state["pending"][&id] = json!({"role":name,"provider":r.provider,"model":r.model,"started":now().timestamp(),"reserved_tokens":reserve,"cost_units":(amount>0).then_some(amount)});
             in_flight.insert(i, id);
             state["calls"] = json!(calls + 1);
             board["calls"] = state["calls"].clone();
@@ -814,11 +830,19 @@ fn dispatch_at(
         let ok = failure.is_none();
         running -= 1;
         *active.get_mut(&r.provider).unwrap() -= 1;
+        let id = in_flight.remove(&i).ok_or("找不到预留编号")?;
+        let reservation = state["pending"]
+            .as_object_mut()
+            .and_then(|m| m.remove(&id))
+            .ok_or("预留明细缺失")?;
         if let Some(amount) = usage["total"].as_u64() {
-            reserved = reserved.saturating_sub(s.reserve_tokens);
+            let held = reservation["reserved_tokens"]
+                .as_u64()
+                .ok_or("启动预留缺失")?;
+            reserved = reserved.checked_sub(held).ok_or("预留合计不符")?;
             state["reserved"] = json!(reserved);
             board["reserved"] = json!(reserved);
-            total = total.saturating_add(amount);
+            total = total.checked_add(amount).ok_or("Token 合计溢出")?;
             known += 1;
             state["tokens"] = json!(total);
             state["known"] = json!(known);
@@ -826,11 +850,6 @@ fn dispatch_at(
             board["known"] = json!(known);
         }
         let accepted = valid() && role_current(name, d, t, check_time());
-        let id = in_flight.remove(&i).ok_or("找不到预留编号")?;
-        let reservation = state["pending"]
-            .as_object_mut()
-            .and_then(|m| m.remove(&id))
-            .ok_or("预留明细缺失")?;
         let entry = json!({"failure":failure,"call_id":id,"started":reservation["started"],"reserved_tokens":reservation["reserved_tokens"],"cost_units":reservation["cost_units"],"superseded":!accepted,"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
         state["history"]
             .as_array_mut()
@@ -867,6 +886,27 @@ mod tests {
         let p = json!({"at":0,"provider":"codex","model":"test/m","thinking":"low"});
         assert!(cached(&p, &r, 1));
         assert!(!cached(&p, &r, r.ttl));
+    }
+
+    #[test]
+    fn role_reservations_are_optional_and_scoped() {
+        let mut s: Settings = toml::from_str(include_str!("../agents.example.toml")).unwrap();
+        s.agents.get_mut("risk").unwrap().enabled = true;
+        let old = super::routes(&s);
+        assert_eq!(s.reservation(&s.agents["risk"]), 16000);
+        assert!(old["risk"].get("reserve_tokens").is_none());
+        for invalid in [0, 10_000_001] {
+            s.agents.get_mut("risk").unwrap().reserve_tokens = Some(invalid);
+            assert!(validate(&s).is_err());
+        }
+        s.agents.get_mut("risk").unwrap().reserve_tokens = Some(24000);
+        validate(&s).unwrap();
+        assert_eq!(super::routes(&s)["risk"]["reserve_tokens"], 24000);
+        assert_eq!(s.reservation(&s.agents["sentiment"]), 16000);
+        s.daily_tokens = Some(40000);
+        let state = json!({"reserved":16001});
+        assert!(health::denied(&s, &s.agents["risk"], &state).is_some());
+        assert!(health::denied(&s, &s.agents["sentiment"], &state).is_none());
     }
     #[test]
     fn queue_expiry_does_not_promote_unrelated_headlines() {
@@ -1112,6 +1152,7 @@ mod simulation {
         s.cost_per_call.insert("opencode".into(), 5);
         s.reserve_tokens = 20;
         s.daily_tokens = Some(100);
+        s.agents.get_mut("sentiment").unwrap().reserve_tokens = Some(11);
         validate(&s).unwrap();
         let inspect = |board: V| {
             if board["running"] == 2 {
@@ -1119,7 +1160,8 @@ mod simulation {
                     serde_json::from_str(&fs::read_to_string(&ledger_path).unwrap()).unwrap();
                 assert_eq!(current["pending"].as_object().unwrap().len(), 2);
                 assert_eq!(current["cost"], 10);
-                assert_eq!(current["reserved"], 40);
+                assert_eq!(current["reserved"], 31);
+                assert_eq!(board["items"][5]["reserve_tokens"], 11);
             }
             display(board)
         };
@@ -1128,11 +1170,13 @@ mod simulation {
         assert_eq!(first["calls"], 2);
         assert_eq!(first["tokens"], 14);
         assert_eq!(first["reserved"], 20);
+        assert_eq!(first["items"][5]["last"]["reserved_tokens"], 11);
         assert_eq!(first["cost"], 10);
         dispatch(&s, &d, &display).unwrap();
         assert_eq!(history.borrow().last().unwrap()["calls"], 2);
         clear();
         s.daily_cost_units = None;
+        s.agents.get_mut("sentiment").unwrap().reserve_tokens = None;
         s.daily_tokens = Some(39);
         dispatch(&s, &d, &display).unwrap();
         // Second call cannot be admitted with only 19 unreserved tokens.
@@ -1144,6 +1188,7 @@ mod simulation {
         // across scheduler restarts, even after changing the model route.
         clear();
         s.agents.retain(|name, _| name == "sentiment");
+        s.agents.get_mut("sentiment").unwrap().reserve_tokens = Some(26);
         fs::write(&mock, r#"#!/bin/sh
 echo '{"status":"SUCCESS","response":"ok","usage":{"input_tokens":12,"output_tokens":2,"total_tokens":null}}'
 "#).unwrap();
@@ -1151,12 +1196,14 @@ echo '{"status":"SUCCESS","response":"ok","usage":{"input_tokens":12,"output_tok
         let unsigned = history.borrow().last().unwrap().clone();
         assert_eq!(unsigned["items"][5]["last"]["ok"], true);
         assert!(unsigned["items"][5]["last"]["usage"].is_null());
-        assert_eq!(unsigned["reserved"], 20);
+        assert_eq!(unsigned["reserved"], 26);
         let stored = fs::read(&ledger_path).unwrap();
         s.agents.get_mut("sentiment").unwrap().model = "changed-model".into();
+        s.agents.get_mut("sentiment").unwrap().reserve_tokens = Some(14);
         dispatch(&s, &d, &display).unwrap();
         let blocked = history.borrow().last().unwrap().clone();
         assert_eq!(blocked["items"][5]["status"], "预算已用完");
+        assert_eq!(blocked["reserved"], 26);
         assert_eq!(blocked["calls"], 1);
         assert_eq!(fs::read(&ledger_path).unwrap(), stored);
         // A failed request may still return a complete receipt.

@@ -14,6 +14,8 @@ opencode = 1
 
 [agents.sentiment]
 provider = "agy"
+# 可选，覆盖此角色的单次 Token 预留。省略时使用全局 reserve_tokens。
+# reserve_tokens = 12000
 # cli = "/absolute/path/to/agy"
 enabled = false
 model = "gemini-helium-low"

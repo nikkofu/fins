@@ -43,7 +43,7 @@ pub(super) fn denied(s: &Settings, r: &Route, state: &V) -> Option<&'static str>
         }
         if n("tokens")
             .checked_add(n("reserved"))
-            .and_then(|v| v.checked_add(s.reserve_tokens))
+            .and_then(|v| v.checked_add(s.reservation(r)))
             .is_none_or(|v| v > limit)
         {
             return Some("剩余额度不足以预留下次调用");
@@ -189,10 +189,11 @@ pub(crate) fn doctor() -> Result<()> {
             }
         );
         outln!(
-            "  TTL {} 秒   超时 {} 秒   提供方并发上限 {}",
+            "  TTL {} 秒   超时 {} 秒   提供方并发上限 {}   单次预留 {} Token",
             r.ttl,
             r.timeout,
-            s.limits[&r.provider]
+            s.limits[&r.provider],
+            s.reservation(r)
         );
     }
     if enabled == 0 {

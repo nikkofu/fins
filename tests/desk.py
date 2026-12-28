@@ -23,8 +23,9 @@ function listTest(){
     $('#scope').textContent.includes('待人工确认') && $('#scope').textContent.includes('20261228'));
  mission.due=Date.now()-10;freshness();
  assert($('#scope').textContent.includes('已过期'));
- showAgents({...board,items:[{name:'sentiment',provider:'agy',status:'连续失败冷却',reason:'本次不预留',note:'测试'}]});
+ showAgents({...board,items:[{name:'sentiment',provider:'agy',status:'连续失败冷却',reason:'本次不预留',note:'测试',reserve_tokens:12000}]});
  assert($('#roles').textContent.includes('本次不预留'));
+ assert($('#roles').textContent.includes('单次预留 12000 Token'));
  showAgents(null);
  document.querySelectorAll('#watch button')[1].click();
  document.querySelector('#ranges button').click();

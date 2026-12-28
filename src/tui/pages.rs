@@ -419,6 +419,10 @@ impl App {
                                 val(&x["ttl"]),
                                 val(&x["timeout"])
                             ));
+                            if let Some(reserve) = x["reserve_tokens"].as_u64() {
+                                p.detail
+                                    .push(format!("单次预留 {reserve} Token · 按启动记录结算"));
+                            }
                         }
                         if let Some(answer) = x["last"]["answer"].as_str() {
                             if let Some(ts) = x["last"]["at"].as_i64() {

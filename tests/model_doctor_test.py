@@ -28,7 +28,12 @@ class Models(unittest.TestCase):
                 self.assertNotIn("PRIVATE",reply.stdout+reply.stderr)
                 self.assertFalse((root/"should_not_execute").exists())
                 return reply.stdout
-            self.assertIn("已找到可执行文件",inspect())
+            result=inspect()
+            self.assertIn("已找到可执行文件",result)
+            self.assertIn("单次预留 16000 Token",result)
+            (root/"agents.toml").write_text(cfg.replace("# reserve_tokens = 12000","reserve_tokens = 12000"))
+            self.assertIn("单次预留 12000 Token",inspect())
+            (root/"agents.toml").write_text(cfg)
             self.assertFalse((root/"state").exists())
             (root/"state").mkdir()
             now=dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))

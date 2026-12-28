@@ -182,6 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"t","AI 用量")
         for k,label in enumerate(["演示事件","演示热榜","模拟资金样本","候选 2"],3):
             check(str(k).encode(),label)
+            if k==3:check(b"j","单次预留 2000 Token")
         check(b"b","T+1 收盘简报")
         check(b"b","候选 2")
         check(b"\r","留出段")

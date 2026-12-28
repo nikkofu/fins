@@ -113,7 +113,7 @@ impl App {
             let last=&bill["cache"][name];
             if !last.is_null(){
                 let mut row=json!({"name":name,"note":note,"provider":last["provider"],"last":last,
-                    "model":"demo","thinking":"low","ttl":1800,"timeout":10});
+                    "model":"demo","thinking":"low","ttl":1800,"timeout":10,"reserve_tokens":last["reserved_tokens"]});
                 row["status"]=json!(if last["ok"]==true{"演示完成"}else{"演示超时"});
                 row["last"]["answer"]=json!(if last["ok"]==true{"自选与市场方向分化，样本较少。"}else{"超时，无有效结论。"});
                 row
