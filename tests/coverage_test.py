@@ -5,9 +5,21 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
-from coverage_report import report
+from coverage_report import report,recovery_stats
 
 class Coverage(unittest.TestCase):
+    def test_actual_recovery_keeps_failures_and_counts_episodes(self):
+        fail=dict(pid=5,build="abc",success=False,degraded=False)
+        degraded=dict(pid=5,build="abc",success=True,degraded=True)
+        ok=dict(pid=5,build="abc",success=True,degraded=False)
+        partial=recovery_stats([fail,degraded,ok,ok,fail],[10,15,28,38,42])
+        self.assertEqual(partial,dict(incidents=2,recovered=1,outstanding=1,changed_process=0,longest_s=18))
+        reopened=recovery_stats([fail,{**ok,"pid":8}],[12,44])
+        self.assertEqual((reopened["changed_process"],reopened["recovered"]),(1,1))
+        self.assertIsNone(recovery_stats([fail,ok],[25,15])["longest_s"])
+        self.assertEqual(recovery_stats([fail,{"success":True}],[22,39])["outstanding"],1)
+        self.assertEqual(recovery_stats([],[])["incidents"],0)
+
     def test_gap(self):
         with tempfile.TemporaryDirectory() as temp:
             log=Path(temp)/"soak.jsonl"

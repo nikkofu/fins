@@ -93,6 +93,20 @@ class Acceptance(unittest.TestCase):
         ended=self.read(self.points)
         self.assertEqual(ended["gates"]["schedule"]["state"],"review")
 
+    def test_recovery_does_not_clear_schedule_failure(self):
+        path=self.state/"20260101-health.jsonl"
+        cycles=[json.loads(line) for line in path.read_text().splitlines()]
+        cycles[1]["success"]=False
+        cycles[2]["degraded"]=True
+        path.write_text("".join(json.dumps(row)+"\n" for row in cycles))
+        report=self.read(self.points)
+        gate=report["gates"]["schedule"]
+        self.assertEqual(gate["state"],"review")
+        self.assertEqual((gate["failed"],gate["degraded"]),(1,1))
+        self.assertEqual(gate["recovery"],dict(incidents=1,recovered=1,outstanding=0,
+                                               changed_process=0,longest_s=7200))
+        self.assertFalse(report["candidate_covered"])
+
     def test_cross_day_resource_and_account_gates(self):
         result=self.read(self.points)
         self.assertEqual(result["status"],"pass")

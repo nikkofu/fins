@@ -175,7 +175,7 @@ fn describe_window(name: &str, file: &str) -> Vec<String> {
             meter(available.len() as u64, Some(1440))
         ),
         format!(
-            "Chrome {}/24h   调度 {}/24h   失败 {bad}   离线 {offline}   迟到 {overdue}   无效 {invalid}",
+            "Chrome {}/24h   调度 {}/24h   回归失败 {bad}   离线 {offline}   迟到 {overdue}   无效 {invalid}",
             chrome.len(),
             mock.len()
         ),

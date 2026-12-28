@@ -52,6 +52,30 @@ def isolated_start(samples):
     return None
 
 
+def recovery_stats(runs,cycle_times):
+    """Use ordered completion evidence only. A new PID is reported separately."""
+    count=restored=changed=0
+    active=None
+    durations=[]
+    for row,at in zip(runs,cycle_times):
+        if row.get("success") is False or row.get("degraded") is True:
+            if active is None:
+                active=(at,row.get("pid"),row.get("build"))
+                count+=1
+            continue
+        if active is None or row.get("success") is not True or row.get("degraded") is not False:
+            continue
+        since,pid,version=active
+        if at<since:continue
+        restored+=1
+        changed+=int(positive(pid) and positive(row.get("pid")) and
+                     (pid!=row["pid"] or version!=row.get("build")))
+        durations.append(at-since)
+        active=None
+    return dict(incidents=count,recovered=restored,outstanding=count-restored,
+                changed_process=changed,longest_s=round(max(durations)) if durations else None)
+
+
 def report(log, *, recovery=False):
     samples, bad = points(log)
     if not samples:
@@ -149,6 +173,7 @@ def report(log, *, recovery=False):
         cli_peak_kib=max(values("cli_peak_kib"),default=None),malformed=bad)
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
+    stats["recovery"]=recovery_stats(runs,cycle_times)
     expected_build=samples[0].get("expected")
     named=log.name.startswith("window-") or any("expected" in p for p in samples)
     # A health response can be an old cache. Keep online, ready, deadline

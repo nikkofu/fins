@@ -123,7 +123,8 @@ def assess(root,requested=None,now=None):
     add("schedule","真实采集",progress(issues.intersection({"failed","degraded","cycle_deadline_misses",
         "not_ready","incomplete_probe","incomplete_cycles","timing_review","process_change"}) or
         (complete and not summary["cycles"])),cycles=summary["cycles"],failed=summary["failed"],
-        degraded=summary["degraded"],late=summary["cycle_deadline_misses"],segments=summary["segments"])
+        degraded=summary["degraded"],late=summary["cycle_deadline_misses"],segments=summary["segments"],
+        recovery=summary["recovery"])
     hours=min(24,int((last-start)//3600))
     add("checks","小时回归",progress(issues.intersection({"browser_failures","mock_failures","unpinned_checks"})
         or min(summary["mock_hours"],summary["browser_hours"])<hours),
@@ -189,6 +190,10 @@ def render(r):
             elif key=="model":detail=f"已结束 {g['completed']}   可用 {g['usable']}   失败 {g['failed']}   其中超时 {g['timeouts']}   已失效 {g['superseded']}"
             else:detail=f"启动 {g['attempts']}   有回执 {g['receipts']}   其中零用量 {g['zero_receipts']}   未结算 {g['unfinished']}   已报 Token {value('token_total')}   超预留 {value('above_reserve')}/{g['comparable']}"
             print(f"[{LABELS[g['state']]}] {g['label']}   {detail}")
+            if key=="schedule" and g["recovery"]["incidents"]:
+                rec=g["recovery"]
+                span=f"{rec['longest_s']} 秒" if rec["longest_s"] is not None else "未知"
+                print(f"       异常 {rec['incidents']} 段   已见恢复 {rec['recovered']}   未见恢复 {rec['outstanding']}   最长恢复间隔 {span}")
     for action in r["actions"]:print("· "+action)
     print("只判断指定运行窗口。数据授权、交易研究和最终发布须另行审核。")
 
