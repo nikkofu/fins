@@ -40,6 +40,7 @@ cargo build --release --locked
 |检查资金样本和缺口| `./start.sh flows check`，加 `--details` 看逐档缺失 |
 |比较次日轮询记录与历史日线| `./start.sh followup` |
 |查看模拟持仓及成交| `./start.sh tui paper`，只读核对用 `./start.sh paper audit` |
+|排查模型未运行、冷却和剩余额度| `./start.sh doctor --models` |
 |诊断服务与客户端版本| `./start.sh doctor` |
 
 终端中按 **1–9** 切页，↑ ↓ 选择，? 查看帮助，q 退出。仅查看本地缓存可加 `--offline`。需要脚本输出时用 `./start.sh usage --json`。前台采集用 Ctrl+C 停止，退出 TUI 不影响后台进程。

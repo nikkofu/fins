@@ -87,6 +87,13 @@ pub fn attach() -> Result<()> {
     Ok(())
 }
 pub fn doctor() -> Result<()> {
+    let args = env::args().skip(2).collect::<Vec<_>>();
+    if args == ["--models"] {
+        return agents::health::doctor();
+    }
+    if !args.is_empty() {
+        return Err("doctor [--models]".into());
+    }
     let writer = busy("state/writer.lock")?;
     let sampler = busy("state/soak.lock")?;
     let owner = busy("state/session.pid")?;
@@ -214,6 +221,9 @@ fn service_status(feed: &V, t: Time) -> Vec<String> {
             "研究   {} 个角色   模型运行 {running}   排队 {queued}",
             items.len()
         ));
+        if let Some(usage) = agents::health::activity(a) {
+            lines.push(format!("预算   {usage}"));
+        }
     } else {
         lines.push("研究   暂无可核对的本轮模型状态".into());
     }

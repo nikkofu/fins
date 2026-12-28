@@ -1,0 +1,50 @@
+"""Read-only route diagnostics do not execute configured binaries or expose answers."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+BIN=ROOT/"target/release/fins"
+
+
+class Models(unittest.TestCase):
+    def test_inspect_never_starts_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"fins.toml").write_bytes((ROOT/"fins.example.toml").read_bytes())
+            cli=root/"PRIVATE_COMMAND"
+            cli.write_text("#!/bin/sh\ntouch should_not_execute\nexit 1\n")
+            cli.chmod(0o700)
+            cfg=(ROOT/"agents.example.toml").read_text().replace('daily_calls = 12','daily_calls = 1')
+            cfg=cfg.replace('# cli = "/absolute/path/to/agy"',f'cli = "{cli}"').replace('enabled = false','enabled = true',1)
+            (root/"agents.toml").write_text(cfg)
+            def inspect():
+                reply=subprocess.run([BIN,"doctor","--models"],capture_output=True,text=True,cwd=tmp,timeout=7,
+                                    env={"PATH":"/usr/bin:/bin","FUYAO_API_KEY":"PRIVATE_KEY"},check=True)
+                self.assertNotIn("PRIVATE",reply.stdout+reply.stderr)
+                self.assertFalse((root/"should_not_execute").exists())
+                return reply.stdout
+            self.assertIn("已找到可执行文件",inspect())
+            self.assertFalse((root/"state").exists())
+            (root/"state").mkdir()
+            now=dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+            file=root/"state"/(now.strftime("%Y%m%d")+"-agents.json")
+            entry=dict(provider="agy",model="gemini-helium-low",thinking="low",call_id="1",ok=False,
+                       started=int(now.timestamp()),at=int(now.timestamp()),failure="timeout",
+                       input="PRIVATE",answer="PRIVATE",cost_units=None,reserved_tokens=16000)
+            file.write_text(json.dumps(dict(calls=1,reserved=16000,history=[dict(role="sentiment",result=entry)],
+                                            cache=dict(sentiment=entry))))
+            original=file.read_bytes()
+            result=inspect()
+            self.assertIn("当日调用次数已用完",result)
+            self.assertIn("调用超时",result)
+            cli.chmod(0o600)
+            self.assertIn("未找到可执行文件",inspect())
+            self.assertEqual(file.read_bytes(),original)
+
+
+if __name__=="__main__":unittest.main()

@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod health;
 use std::{
     collections::BTreeMap as Map,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
@@ -539,10 +540,8 @@ fn dispatch_at(
         state["history"] = json!(prior);
         save(&file, &state.to_string())?;
     }
-    let calls = state["calls"].as_u64().ok_or("缺少调用计数")?;
     let mut reserved = state["reserved"].as_u64().unwrap_or_default();
     let mut cost = state["cost"].as_u64().unwrap_or(0);
-    let unknown_cost = state["priced"].as_u64().unwrap_or(0) < calls;
     let mut board = json!({"cost":cost,"costLimit":s.daily_cost_units,"reserved":reserved,"tokens":total,"known":known,"tokenLimit":s.daily_tokens,"calls":state["calls"],"budget":s.daily_calls,"limit":s.max_parallel,"items":[],"captured":d["captured"]});
     if !valid() {
         return Ok(());
@@ -727,18 +726,8 @@ fn dispatch_at(
             board["items"][i]["input"] = json!(note);
             let calls = state["calls"].as_u64().ok_or("用量记录损坏")?;
             let amount = s.cost_per_call.get(&r.provider).copied().unwrap_or(0);
-            if calls >= s.daily_calls
-                || s.daily_cost_units.is_some_and(|limit| {
-                    unknown_cost || cost.checked_add(amount).is_none_or(|n| n > limit)
-                })
-                || s.daily_tokens.is_some_and(|limit| {
-                    total >= limit
-                        || total
-                            .checked_add(reserved)
-                            .and_then(|n| n.checked_add(s.reserve_tokens))
-                            .is_none_or(|n| n > limit)
-                })
-            {
+            if let Some(reason) = health::denied(s, r, &state) {
+                board["items"][i]["reason"] = json!(reason);
                 board["items"][i]["status"] = json!("预算已用完");
                 continue;
             }

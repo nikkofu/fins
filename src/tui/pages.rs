@@ -359,6 +359,9 @@ impl App {
                         val(&a["limit"])
                     ),
                 ));
+                if let Some(summary) = agents::health::activity(a) {
+                    p.head.push((BASE, summary));
+                }
                 if !self.connected && self.demo_time.is_none() {
                     p.head.push((GOLD, "离线状态无法确认正在运行的任务".into()));
                 }
@@ -380,6 +383,9 @@ impl App {
                     ));
                     if p.list.len() - 1 == selected {
                         p.detail.push(val(&x["note"]));
+                        if let Some(why) = x["reason"].as_str() {
+                            p.detail.push(why.into());
+                        }
                         if x["name"] == "chief" {
                             p.detail.push(format!(
                                 "{}   事件 {}",
