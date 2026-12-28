@@ -166,6 +166,9 @@ impl App {
                                 "备用 {provider} · {evidence} · {}",
                                 val(&route["reason"])
                             ));
+                            if let Some(dates) = sources::backup_dates(route) {
+                                p.detail.push(dates);
+                            }
                             p.detail
                                 .push(format!("备用序列核验时间 {}", val(&route["checked"])));
                         }

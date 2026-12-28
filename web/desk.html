@@ -230,9 +230,12 @@ const list=Q.map((q,i)=>{
  const stamp=q.asof?'逐股 '+time(q.asof)+(lag < -10000||lag>=300000?' · 时间异常':''):'逐股时间未确认';
  const source=D.dailySources?.[q.thscode];
  const at=Date.parse(source?.checked), tried=Date.parse(source?.attempt);
+ const paired=source?.backup_day?' · 备用截至 '+source.backup_day+
+    (source.matched_day===source.backup_day?' · 最新一天四价已核对':
+    (source.matched_day?' · 最近四价一致 '+source.matched_day:'')+' · 最新一天未核对'):'';
  const verify=source?.provider?' · 备用 '+source.provider+' · '+
     (source.overlap?'开高低收核对 '+source.overlap+' 日':'无有效重叠核对')+
-    (Number.isFinite(at)?' · 核验于 '+time(at):'')+' · '+source.reason:
+    paired+(Number.isFinite(at)?' · 本机核验于 '+time(at):'')+' · 日级延迟未知 · '+source.reason:
     source?.overlap?' · 核对 '+source.overlap+' 日':'';
  const refresh=source?.refresh?' · '+source.refresh+(Number.isFinite(tried)?' · 尝试于 '+time(tried):''):'';
  txt('#explain',stamp+'　'+(source?.label||'扶摇')+verify+refresh+'　'+(bars.length?'日线截至 '+time(bars.at(-1)[0]).slice(0,10)+' · '+(origin||'历史缓存'):'日线待同步'));

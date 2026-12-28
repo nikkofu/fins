@@ -1,6 +1,16 @@
 //! Read-only evidence inspector. No provider connection or model interaction.
 use super::*;
 
+pub(super) fn backup_dates(route: &V) -> Option<String> {
+    let end = route["backup_day"].as_str()?;
+    let coverage = match route["matched_day"].as_str() {
+        Some(day) if day == end => "最新一天四价已核对".to_owned(),
+        Some(day) => format!("最近四价一致 {day} · 最新一天未核对"),
+        None => "最新一天未核对".into(),
+    };
+    Some(format!("备用截至 {end} · {coverage}"))
+}
+
 fn age(value: &V, now: Time) -> String {
     let Some(at) = stamp(value) else {
         return "时间未知".into();
@@ -179,7 +189,13 @@ impl App {
                     val(&route["reason"])
                 ),
             ));
-            lines.push((DIM, format!("备用采集 {}", val(&route["checked"]))));
+            if let Some(dates) = backup_dates(route) {
+                lines.push((BASE, dates));
+            }
+            lines.push((
+                DIM,
+                format!("本机核验 {} · 日级延迟未知", val(&route["checked"])),
+            ));
         }
         if let Some(reason) = route["refresh"].as_str() {
             lines.push((GOLD, format!("{reason} · {}", val(&route["attempt"]))));

@@ -220,7 +220,9 @@ def compare(bars,primary):
     shared=reference.keys() & candidate.keys()
     def conflict(day):
         return any(abs(reference[day][i]-candidate[day][i])>.010001 for i in (1,2,3,4))
-    return dict(overlap=len(shared),mismatches=sum(conflict(day) for day in shared),
+    mismatches=sum(conflict(day) for day in shared)
+    return dict(overlap=len(shared),mismatches=mismatches,
+                matched_day=str(max(shared)) if shared and not mismatches else None,
                 last_day=str(max(candidate)))
 
 
@@ -258,6 +260,8 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
         return
     output={}
     attempts={}
+    today=checked.astimezone(SH).date()
+    same_day=meta.get("close_verified") is True and exclusive_end==today+dt.timedelta(days=1)
     for symbol in symbols:
         reference=primary.get(symbol,[])
         previous=prior.get("data",{}).get(symbol)
@@ -271,6 +275,7 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
             except (ValueError,KeyError,TypeError,OverflowError,OSError):
                 errors.append("invalid_cache")
         best=old
+        observed={}
         for source in ("tencent","baostock"):
             response=request(source,symbol,exclusive_end)
             if not isinstance(response,list) or not response:
@@ -279,18 +284,25 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
                 try:
                     candidate=daily_candidate(dict(source=source,bars=response,checked=meta["checked"]),
                                               checked,exclusive_end,reference)
-                    if old and (candidate["last_day"]<old["last_day"] or
-                        (candidate["last_day"]==old["last_day"] and len(response)<len(old["bars"]))):
-                        reason="kept_better_cache"
+                    observed[source]=candidate["last_day"]
+                    # A valid prior-day response can still lag today's verified
+                    # close. Keep it as an option while consulting the next source.
+                    rank=(candidate["last_day"],len(response))
+                    prior_rank=(best["last_day"],len(best["bars"])) if best else None
+                    if prior_rank and (rank<prior_rank or (rank==prior_rank and best is not old)):
+                        reason="kept_better_cache" if best is old else "kept_preferred_series"
                     else:
                         best=candidate
-                        break
+                        if not same_day or candidate["last_day"]==str(today):
+                            break
+                        reason="missing_close_day"
                 except (KeyError,ValueError,TypeError,OverflowError,OSError):
                     reason="stale_or_conflict"
             errors.append(reason)
             meta["errors"].append([symbol,source,reason])
         attempts[symbol]={"checked":meta["checked"],"retained":best is not None and best is old,
-                          "issues":errors}
+                          "issues":errors,"observed":observed,
+                          "target":str(today) if same_day else None}
         if best is not None:
             output[symbol]=best
             meta["days"][symbol]={k:v for k,v in best.items() if k!="bars"}

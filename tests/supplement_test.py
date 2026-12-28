@@ -24,10 +24,15 @@ class ProviderTest(unittest.TestCase):
         b=[day+3600000,2,4,1,3.01,20]
         self.assertEqual(s.compare([a],[b])["overlap"],1)
         self.assertEqual(s.compare([a],[b])["mismatches"],0)
+        later=[day+86400000,2,4,1,3,20]
+        coverage=s.compare([a,later],[b])
+        self.assertEqual((coverage["last_day"],coverage["matched_day"]),("2026-01-02","2026-01-01"))
+        self.assertIsNone(s.compare([later],[b])["matched_day"])
         for index in range(1,5):
             altered=list(b)
             altered[index]+=0.09
             self.assertEqual(s.compare([a],[altered])["mismatches"],1)
+            self.assertIsNone(s.compare([a],[altered])["matched_day"])
         with self.assertRaises(ValueError):s.compare([a,b],[])
 
     def test_symbol_specific_cache_survives_older_and_partial_replies(self):
@@ -68,6 +73,33 @@ class ProviderTest(unittest.TestCase):
                 self.assertEqual(meta["errors"],[["daily","invalid_cache"]])
                 mock.assert_not_called()
                 self.assertEqual(path.read_text(),"corrupted")
+
+    def test_verified_close_continues_after_a_plausible_older_day(self):
+        t=dt.datetime(2026,12,28,15,30,tzinfo=s.SH)
+        def bar(lag):
+            return [int((t-dt.timedelta(days=lag)).timestamp()*1000),1,2,1,2,50]
+        def fetch(values,verified=True):
+            with tempfile.TemporaryDirectory() as tmp,patch.object(s,"STATE",Path(tmp)),\
+                    patch.object(s.time,"sleep"),patch.object(s,"request",side_effect=values) as calls:
+                meta=dict(checked=t.isoformat(),days={},errors=[],close_verified=verified)
+                end=t.date()+dt.timedelta(days=int(verified))
+                s.fetch_daily(["A"],t,end,{"A":[bar(3),bar(0)]},meta)
+                outcome=json.loads((s.STATE/"supplement-daily-status.json").read_text())["A"]
+                return meta["days"]["A"],outcome,[c.args[0] for c in calls.call_args_list]
+        today=[bar(3),bar(0)]
+        selected,diag,order=fetch([[bar(3)],today])
+        self.assertEqual(order,["tencent","baostock"])
+        self.assertEqual(diag["observed"],{"tencent":"2026-12-25","baostock":"2026-12-28"})
+        self.assertEqual(diag["issues"],["missing_close_day"])
+        self.assertEqual((selected["source"],selected["matched_day"]),("baostock","2026-12-28"))
+        for response in ({"error":"timeout"},[bar(4)],[bar(3)]):
+            selected,diag,_=fetch([[bar(3)],response])
+            self.assertEqual((selected["source"],selected["last_day"]),("tencent","2026-12-25"))
+            self.assertEqual(diag["target"],"2026-12-28")
+        self.assertEqual(fetch([today])[2],["tencent"])
+        selected,diag,order=fetch([[bar(3)]],False)
+        self.assertEqual(order,["tencent"])
+        self.assertIsNone(diag["target"])
 
     def test_one_date(self):
         day,csv=s.merge_flow({"a":{"2026-12-24":0},"b":{"2026-12-23":2}})

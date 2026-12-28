@@ -65,10 +65,15 @@ function listTest(){
  document.querySelectorAll('#watch button')[1].click();
  assert(!$('#flows').textContent.includes('9.00'));
  const routing={provider:'腾讯',label:'扶摇',overlap:3,reason:'主源日期未落后',checked:'2026-06-11T16:33:00+08:00',
+    backup_day:'2026-06-11',matched_day:'2026-06-10',
     attempt:'2026-06-12T10:05:00+08:00',refresh:'刷新未改善，保留原序列'};
  update({...initial,dailySources:{X:routing,Y:routing}});
  const provenance=$('#explain').textContent;
  assert(['开高低收核对 3 日','主源日期未落后','保留原序列','06-11 16:33','06-12 10:05'].every(s=>provenance.includes(s)));
+ assert(['备用截至 2026-06-11','最近四价一致 2026-06-10','最新一天未核对','日级延迟未知'].every(s=>provenance.includes(s)));
+ const matched={...routing,matched_day:routing.backup_day};
+ update({...initial,dailySources:{X:matched,Y:matched}});
+ assert($('#explain').textContent.includes('最新一天四价已核对')&&!$('#explain').textContent.includes('最新一天未核对'));
  const per={...f,kind:'本地分时快照',source:'fixture-one',timestamp:1710000000000,values:{X:null}};
  update({...initial,flows:[per,{kind:'本地分时快照',notice:'1 份空记录'}]});
  document.querySelectorAll('#watch button')[0].click();

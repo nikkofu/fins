@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for k,title in enumerate(["行情","用量","任务","快讯","资金","策略","运行","档案","模拟"],1):
             check(str(k).encode()," /   "+title)
         check(b"1","刷新未改善，保留原序列")
-        check(b"i","离线 来源  601398.SH")
+        check(b"i",("离线 来源  601398.SH","备用截至","最近四价一致","最新一天未核对"))
         check(b"i","主源日期落后")
         check(b"\r","腾讯 · 备用日线")
         check(b"\r","开高低收核对 1 日")
