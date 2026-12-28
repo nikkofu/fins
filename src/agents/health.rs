@@ -52,6 +52,43 @@ pub(super) fn denied(s: &Settings, r: &Route, state: &V) -> Option<&'static str>
     None
 }
 
+pub(super) fn failure_pause(role: &str, r: &Route, state: &V, t: Time) -> Option<String> {
+    let policy = r.failure_cooldown?;
+    let mut failures = 0;
+    let mut deadline = None;
+    for entry in rows(&state["history"]).iter().rev() {
+        let result = &entry["result"];
+        if entry["role"] != role
+            || result["provider"] != r.provider
+            || result["model"] != r.model
+            || result["thinking"] != r.thinking
+        {
+            continue;
+        }
+        if result["ok"] != false {
+            break;
+        }
+        let at = DateTime::from_timestamp(result["at"].as_i64()?, 0)?.with_timezone(t.offset());
+        if date(at) != date(t) {
+            break;
+        }
+        deadline.get_or_insert(at.checked_add_signed(Duration::seconds(policy.seconds))?);
+        failures += 1;
+    }
+    let until = deadline?;
+    if failures < policy.after || t >= until {
+        return None;
+    }
+    let end = if date(until) != date(t) {
+        "次日 00:00:00".into()
+    } else {
+        until.format("%H:%M:%S").to_string()
+    };
+    Some(format!(
+        "同路由连续失败 {failures} 次 · 暂停至 {end}，不占用新额度"
+    ))
+}
+
 pub(crate) fn activity(a: &V) -> Option<String> {
     let items = a["items"].as_array()?;
     let enabled = items
@@ -69,7 +106,7 @@ pub(crate) fn activity(a: &V) -> Option<String> {
             .count()
     };
     let blocked = count(|s| s == "预算已用完");
-    let cooling = count(|s| matches!(s, "冷却中" | "新事件等待冷却"));
+    let cooling = count(|s| matches!(s, "冷却中" | "新事件等待冷却" | "连续失败冷却"));
     let why = if budget == 0 {
         "已关闭自动调用".to_owned()
     } else if calls >= budget {
@@ -132,13 +169,16 @@ pub(crate) fn doctor() -> Result<()> {
                 .unwrap_or("未分类失败"),
             None => "当日无匹配调用",
         };
-        let before = denied(&s, r, &state).unwrap_or_else(|| {
-            if cached(&state["cache"][name], r, t.timestamp()) {
-                "冷却中"
-            } else {
-                "需核对事件、证据和审批"
-            }
-        });
+        let pause = failure_pause(name, r, &state, t);
+        let before = denied(&s, r, &state)
+            .or(pause.as_deref())
+            .unwrap_or_else(|| {
+                if cached(&state["cache"][name], r, t.timestamp()) {
+                    "冷却中"
+                } else {
+                    "需核对事件、证据和审批"
+                }
+            });
         println!(
             "{name} / {}   {}   最近 {last}   {before}",
             r.provider,
@@ -181,4 +221,36 @@ fn budget_reasons_are_specific() {
     assert_eq!(denied(&s, &r, &state), Some("费用单位余额不足"));
     s.daily_calls = 1;
     assert_eq!(denied(&s, &r, &state), Some("当日调用次数已用完"));
+}
+
+#[test]
+fn failures_are_separated_by_day_role_and_route() {
+    let mut s: Settings = toml::from_str(include_str!("../../agents.example.toml")).unwrap();
+    let t: Time = "2026-12-25T10:00:00+08:00".parse().unwrap();
+    let mut route = s.agents["market"].clone();
+    let case = |role: &str, provider: &str, ok: bool| {
+        json!({"role":role,"result":{
+        "at":t.timestamp()-1,"ok":ok,"provider":provider,"model":"","thinking":"low"}})
+    };
+    let mut ledger = json!({"history":[case("market","codex",false),case("sentiment","codex",true),
+        case("market","agy",true),case("market","codex",false)]});
+    assert!(failure_pause("market", &route, &ledger, t).is_none());
+    route.failure_cooldown = Some(FailureCooldown {
+        after: 2,
+        seconds: 7200,
+    });
+    assert!(failure_pause("market", &route, &ledger, t).is_some());
+    assert!(failure_pause("market", &route, &ledger, t + Duration::seconds(7199)).is_none());
+    assert!(failure_pause("market", &route, &ledger, t + Duration::days(1)).is_none());
+    assert!(failure_pause("heat", &route, &ledger, t).is_none());
+    route.model = "new".into();
+    assert!(failure_pause("market", &route, &ledger, t).is_none());
+    route.model.clear();
+    ledger["history"][1] = case("market", "codex", true);
+    assert!(failure_pause("market", &route, &ledger, t).is_none());
+    for (after, seconds) in [(0, 7200), (2, 1), (501, 7200), (2, 86401)] {
+        s.agents.get_mut("market").unwrap().failure_cooldown =
+            Some(FailureCooldown { after, seconds });
+        assert!(validate(&s).is_err());
+    }
 }

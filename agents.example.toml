@@ -20,6 +20,8 @@ model = "gemini-helium-low"
 thinking = "low"
 ttl = 3600
 timeout = 90
+# 可选，连续失败两次后，从最后一次失败起暂停四小时
+# failure_cooldown = {after = 2, seconds = 14400}
 
 [agents.market]
 provider = "codex"
