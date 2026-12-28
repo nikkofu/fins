@@ -11,6 +11,29 @@ pub fn fresh(t: Time, ts: Time) -> bool {
         && t - ts < Duration::minutes(5)
 }
 pub fn schedule(t: Time, open: bool, known: bool, base: u64) -> (&'static str, u64) {
+    let (label, cadence) = timing(t, open, known, base);
+    (label, cadence.delay(0, 0))
+}
+
+#[derive(Clone, Copy)]
+pub struct Timing {
+    period: u64,
+    to_boundary: u64,
+}
+
+impl Timing {
+    // The period starts with collection. The clock boundary is calculated
+    // at capture time, so only work after capture can consume that budget.
+    pub fn delay(self, collection_s: u64, after_capture_s: u64) -> u64 {
+        self.period
+            .saturating_sub(collection_s)
+            .min(self.to_boundary)
+            .saturating_sub(after_capture_s)
+            .max(10)
+    }
+}
+
+pub fn timing(t: Time, open: bool, known: bool, base: u64) -> (&'static str, Timing) {
     let minute = t.hour() * 60 + t.minute();
     let (label, interval, boundary) = match minute {
         _ if known && !open => ("休市", 3600, 1440),
@@ -23,7 +46,13 @@ pub fn schedule(t: Time, open: bool, known: bool, base: u64) -> (&'static str, u
         _ => ("盘后", 1800, 1440),
     };
     let remaining = ((boundary - minute) * 60 - t.second()) as u64;
-    (label, interval.max(base).min(remaining.max(10)))
+    (
+        label,
+        Timing {
+            period: interval.max(base),
+            to_boundary: remaining,
+        },
+    )
 }
 // A failed request after wake should not inherit the previous overnight sleep.
 // Bound retries by the next Shanghai session boundary and the configured pace.
@@ -113,5 +142,24 @@ mod tests {
         assert_eq!(schedule(time("14:59"), true, true, 300), ("下午盘", 60));
         assert_eq!(schedule(time("10:00"), false, true, 300), ("休市", 3600));
         assert_eq!(schedule(time("10:00"), false, false, 300), ("上午盘", 300));
+    }
+
+    #[test]
+    fn captured_schedule_counts_boundary_once() {
+        let captured = time("14:57") + Duration::seconds(30);
+        let (_, timing_at_close) = timing(captured, true, true, 300);
+        assert_eq!(timing_at_close.delay(17, 0), 150);
+        assert_eq!(timing_at_close.delay(17, 39), 111);
+        assert_eq!(timing_at_close.delay(17, 163), 10);
+        // A normal interval is still measured between cycle starts.
+        let (_, regular) = timing(time("14:50"), true, true, 300);
+        assert_eq!(regular.delay(17, 39), 244);
+        assert_eq!(regular.delay(400, 0), 10);
+        for at in ["08:59", "09:29", "11:30", "12:59", "15:29", "23:59"] {
+            let (_, event) = timing(time(at), true, true, 300);
+            assert_eq!(event.delay(20, 5), 55);
+        }
+        let (_, midnight) = timing(time("23:59"), false, true, 300);
+        assert_eq!(midnight.delay(40, 0), 60);
     }
 }

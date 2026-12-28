@@ -315,8 +315,11 @@ pub fn run(c: &Config) -> Result<()> {
                 );
                 publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay);
             }
-            Ok((_, seconds)) => {
+            Ok((_, timing)) => {
                 retry.reset();
+                let captured = std::time::Instant::now();
+                let collection_s = start.elapsed().as_secs();
+                let seconds = timing.delay(collection_s, 0);
                 let snapshot = publish(&feed, c, "已同步", seconds);
                 let t = now();
                 let tag = format!("{}-{}-{}", date(t), t.hour() >= 15, c.symbols.join(","));
@@ -340,7 +343,7 @@ pub fn run(c: &Config) -> Result<()> {
                 if snapshot["plan"]["open"] == true
                     && matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
                     && t.timestamp() - last_scan >= 3600
-                    && seconds >= 180
+                    && timing.delay(0, 0) >= 180
                 {
                     last_scan = t.timestamp();
                     pause(2);
@@ -349,7 +352,7 @@ pub fn run(c: &Config) -> Result<()> {
                         status = "市场统计失败 · 保留缓存"
                     }
                 }
-                delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
+                delay = timing.delay(collection_s, captured.elapsed().as_secs());
                 drop(snapshot);
                 let snapshot = publish(&feed, c, status, delay);
                 degraded = status != "已同步"

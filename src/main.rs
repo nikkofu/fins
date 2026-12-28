@@ -342,11 +342,11 @@ fn save(path: &str, data: &str) -> Result<()> {
     fs::rename(temp, path)?;
     Ok(())
 }
-fn cycle(c: &Config) -> Result<(String, u64)> {
+fn cycle(c: &Config) -> Result<(String, session::Timing)> {
     let d = collect(c, now())?;
     process_snapshot(c, d, now())
 }
-fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, u64)> {
+fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, session::Timing)> {
     let (mut report, plan) = analyze(c, &d, t)?;
     let day = date(t);
     let mut state: V = match fs::read_to_string("state/signals.json") {
@@ -384,7 +384,13 @@ fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, u64)> {
         "{}",
         json!({"time":t.to_rfc3339(),"plan":plan,"quotes":q,"tracking":if state["next"]==day {&state["plans"]}else{&V::Null}})
     )?;
-    Ok((report, plan["delay"].as_u64().unwrap_or(c.interval_seconds)))
+    let (_, timing) = session::timing(
+        t,
+        plan["open"] == true,
+        plan["next"].is_string(),
+        c.interval_seconds,
+    );
+    Ok((report, timing))
 }
 fn main() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or("demo".into());
@@ -538,7 +544,8 @@ fn main() -> Result<()> {
             loop {
                 let delay;
                 match cycle(&c) {
-                    Ok((r, seconds)) => {
+                    Ok((r, timing)) => {
+                        let seconds = timing.delay(0, 0);
                         if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                             out_text!("\x1b[2J\x1b[H")
                         }
@@ -574,6 +581,33 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_pre_close_quote_blocks_the_whole_batch() {
+        let c = Config {
+            symbols: vec!["600519.SH".into(), "000001.SZ".into()],
+            goal: String::new(),
+            min_gain: 0.,
+            max_gain: 3.,
+            min_breadth: 0.5,
+            interval_seconds: 300,
+            auto_review: false,
+        };
+        let captured: Time = "2026-06-12T15:00:01+08:00".parse().unwrap();
+        let mut input = demo(&c, captured);
+        let early = (captured - Duration::seconds(3)).timestamp_millis();
+        input["quotes"]["item"][0]["asof"] = json!(early);
+        input["quotes"]["timestamp"] = json!(early);
+        let (_, mixed) = analyze(&c, &input, captured).unwrap();
+        assert_eq!(mixed["phase"], "收盘核验");
+        assert_eq!(mixed["confirmed"], false);
+        assert!(rows(&mixed["plans"]).is_empty());
+        // Even a later summary timestamp cannot make an early instrument ready.
+        input["quotes"]["timestamp"] = json!(captured.timestamp_millis());
+        assert_eq!(analyze(&c, &input, captured).unwrap().1["confirmed"], false);
+        input["quotes"]["item"][0]["asof"] = json!(captured.timestamp_millis());
+        assert_eq!(analyze(&c, &input, captured).unwrap().1["confirmed"], true);
+    }
+
     #[test]
     fn guards() {
         let c = Config {
