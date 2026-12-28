@@ -6,6 +6,8 @@ use std::{
 };
 #[cfg(test)]
 mod end_to_end;
+#[cfg(test)]
+mod load;
 pub(crate) const HOST: &str = "127.0.0.1:17861";
 type Feed = Arc<RwLock<String>>;
 // A speculative browser connection can remain idle while the TUI needs /feed.
@@ -195,21 +197,22 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     }
     *lock = data.to_string();
 }
+fn merge_board(channel: &Feed, board: V) {
+    let mut lock = channel.write().unwrap();
+    if let Ok(mut current) = serde_json::from_str::<V>(&lock)
+        && current["captured"] == board["captured"]
+        && !clean(&current["status"]).starts_with("采集失败")
+    {
+        current["agents"] = board;
+        *lock = current.to_string()
+    }
+}
 pub fn run(c: &Config) -> Result<()> {
     let listener = TcpListener::bind(HOST)?;
     let feed = Feed::default();
     publish(&feed, c, "启动中 · 正在核验缓存", 0);
     let channel = feed.clone();
-    let jobs = agents::start(c.auto_review, move |board| {
-        let mut lock = channel.write().unwrap();
-        if let Ok(mut current) = serde_json::from_str::<V>(&lock)
-            && current["captured"] == board["captured"]
-            && !clean(&current["status"]).starts_with("采集失败")
-        {
-            current["agents"] = board;
-            *lock = current.to_string()
-        }
-    })?;
+    let jobs = agents::start(c.auto_review, move |board| merge_board(&channel, board))?;
     let workers = clients(&feed)?;
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
