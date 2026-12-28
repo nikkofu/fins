@@ -93,12 +93,12 @@ fn exercise() -> Result<()> {
         let mut sample = demo(&c, time);
         sample["news"]["items"][0]["title"] = json!("Fixture: </script><script>bad()</script>");
         process_snapshot(&c, sample, time)?;
-        publish(&feed, &c, "已同步", 300);
+        let restricted = publish(&feed, &c, "已同步", 300);
         let current = tui::feed_at(&mut tag, addr)?.unwrap();
         assert_eq!(current["plan"]["confirmed"], time == t);
         assert!(tui::feed_at(&mut tag, addr)?.is_none());
         assert!(!current.to_string().contains(secret));
-        let restricted = research_snapshot(&feed)?;
+        assert!(restricted.get("bars").is_none());
         assert!(restricted.get("flows").is_none() && !restricted.to_string().contains("local-e2e"));
         assert_eq!(current["flows"][0]["covered"], 1);
         assert_eq!(current["plan"]["screens"].as_array().unwrap().len(), 3);
@@ -138,7 +138,7 @@ fn exercise() -> Result<()> {
     assert!(
         page.starts_with("HTTP/1.1 200") && !page.contains("local-e2e") && !page.contains(secret)
     );
-    let close: V = serde_json::from_str(&feed.read().unwrap())?;
+    let close: V = serde_json::from_str(&feed.read().unwrap().body)?;
     let report = tui::test_page(close.clone(), 5);
     assert!(report.contains("候选 2") && report.contains("20261228"));
     assert_eq!(rows(&close["plan"]["plans"]).len(), 2);
@@ -203,7 +203,7 @@ fn exercise() -> Result<()> {
     assert!(followup::due(next - Duration::days(1))?.is_null());
     let end = next + Duration::hours(6);
     process_snapshot(&c, demo(&c, end), end)?;
-    publish(&feed, &c, "已同步", 300);
+    let mut request = publish(&feed, &c, "已同步", 300);
     let final_day = tui::feed_at(&mut tag, addr)?.unwrap();
     assert_eq!(final_day["tracking"][0]["status"], "突破");
     assert_eq!(final_day["tracking"][1]["status"], "到期未观察到越界");
@@ -211,7 +211,6 @@ fn exercise() -> Result<()> {
     // The collector uses today's clock for dispatch, so exercise its actual runtime path
     // with a new fixture after the fixed-date next-session assertions.
     let live_time = now();
-    let mut request = research_snapshot(&feed)?;
     request["captured"] = json!(live_time.to_rfc3339());
     request["plan"]["day"] = json!(date(live_time));
     let (send, recv) = std::sync::mpsc::channel();

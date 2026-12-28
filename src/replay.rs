@@ -13,16 +13,20 @@ fn outcome(h: f64, l: f64, next: Option<&[f64; 3]>) -> usize {
     }
 }
 pub fn study(c: &Config, bars: &V, t: Time) -> V {
-    let mut days = BTreeMap::<String, BTreeMap<&str, [f64; 3]>>::new();
+    let mut days = BTreeMap::<chrono::NaiveDate, BTreeMap<&str, [f64; 3]>>::new();
     for symbol in &c.symbols {
         for b in rows(&bars[symbol]) {
-            let Some(ts) = b[0].as_f64().and_then(|n| stamp(&json!(n as i64))) else {
+            let Some(ts) = b[0]
+                .as_f64()
+                .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
+            else {
                 continue;
             };
-            if date(ts) >= date(t) {
+            let day = ts.with_timezone(t.offset()).date_naive();
+            if day >= t.date_naive() {
                 continue;
             }
-            let by_symbol = days.entry(date(ts)).or_default();
+            let by_symbol = days.entry(day).or_default();
             if let (Some(close), Some(high), Some(low), Some(volume)) =
                 (b[4].as_f64(), b[2].as_f64(), b[3].as_f64(), b[5].as_f64())
                 && volume > 0.
@@ -58,7 +62,8 @@ pub fn study(c: &Config, bars: &V, t: Time) -> V {
             }
         }
     }
-    json!({"start":dates.first(),"end":dates.last(),"eligible":eligible,"skipped":skipped,"signals":counts.iter().sum::<usize>(),"breakout":counts[0],"invalid":counts[1],"both":counts[2],"neither":counts[3],"missing":counts[4]})
+    let label = |d: &&chrono::NaiveDate| d.format("%Y%m%d").to_string();
+    json!({"start":dates.first().map(label),"end":dates.last().map(label),"eligible":eligible,"skipped":skipped,"signals":counts.iter().sum::<usize>(),"breakout":counts[0],"invalid":counts[1],"both":counts[2],"neither":counts[3],"missing":counts[4]})
 }
 #[test]
 fn cases() {
@@ -87,6 +92,8 @@ fn no_incomplete_day() {
     };
     let b = json!({"A":[row(3,10.,10.),row(2,10.2,10.2),row(1,11.,10.),row(0,12.,11.)]});
     let r = study(&c, &b, t);
+    assert_eq!(r["start"], "20261222");
+    assert_eq!(r["end"], "20261224");
     assert_eq!(r["eligible"], 1);
     assert_eq!(r["breakout"], 1)
 }

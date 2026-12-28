@@ -64,6 +64,16 @@ python3 scripts/session.py status
 
 执行 `FINS_CHECK_BROWSER=1 cargo test --locked --offline live::end_to_end::isolated_stack -- --exact`，可用 CHROME 指定浏览器。该测试在独立临时工作目录和随机回环端口中模拟收盘前、收盘确认、失败缓存、次日重新采集和跟踪到期。它使用真实 HTTP 响应和渲染代码，检查端口与 Host、敏感配置隔离、模型调用次数、账本、条件请求和关闭后的连接错误。未设置 FINS_CHECK_BROWSER 时仍验证 HTTP 和终端逻辑，但不启动 Chrome。
 
+## 满自选资源回放
+
+```bash
+python3 scripts/load_check.py --rounds 1000 --symbols 20
+```
+
+此项单独运行，常规 Rust 测试会将它列为 ignored。脚本离线构建优化后的 Rust 测试程序，在空临时目录生成 1–20 只虚构标的，每只 300 根日线，重复 20–2,000 轮。每轮写入合成报价、发布一次快照、完成一次本地角色调度，再从随机回环端口读一次新快照与一次条件响应。自动模型关闭，行情请求计数必须为零。结束后清理临时目录，不替换运行中的服务。
+
+`rss_samples` 列出首轮和各阶段常驻集，`sampled_peak_kib` 是采样点的最大值。`p50_us`、`p95_us` 是一轮总耗时的微秒数，不含编译和采样 RSS 的时间。回放在同一个测试进程内包含服务、客户端与调度器，macOS 的 RSS 也会包含分配器保留的页。它不等于当前服务的独立内存或完整 24 小时峰值。对比时使用相同硬件、相同轮数与自选数量，避免与编译任务同时计时。
+
 ## 准备固定版本检查
 
 需要 Python 3.12 以上、当前仓库的本地 Git 历史与已缓存的 Rust 依赖。若正在验收旧进程，使用 `python3 scripts/session.py status` 的 build 字段指定旧提交。`scripts/prepare_checks.py` 只从本地当前分支的可信祖先提交导出源码，离线生成独立调度测试和对应版本的页面回归文件，归档在 state/checks 下。它不会启动服务。每次更换待验版本后先准备对应检查文件。没有可验证的快照会记录失败，不会在开发目录运行测试。

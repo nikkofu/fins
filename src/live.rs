@@ -9,7 +9,70 @@ mod end_to_end;
 #[cfg(test)]
 mod load;
 pub(crate) const HOST: &str = "127.0.0.1:17861";
-type Feed = Arc<RwLock<String>>;
+type Feed = Arc<RwLock<Publication>>;
+
+// Share immutable bytes with every HTTP reader. Updating just the research
+// panel doesn't require deserializing or serializing the full price history.
+#[derive(Default)]
+struct Publication {
+    body: Arc<String>,
+    tag: String,
+    capture: Option<String>,
+    prefix: usize,
+}
+impl Publication {
+    fn new(data: &V) -> Self {
+        let rows_count = data["bars"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .map(|group| rows(group).len())
+            .sum::<usize>();
+        let capacity = rows_count
+            .saturating_mul(104)
+            .saturating_add(32768)
+            .min(4_194_304);
+        let mut bytes = Vec::with_capacity(capacity);
+        serde_json::to_writer(&mut bytes, data).expect("serializable JSON value");
+        let body = String::from_utf8(bytes).expect("JSON is UTF-8");
+        let capture = data["captured"]
+            .as_str()
+            .filter(|_| {
+                data.get("agents").is_none() && !clean(&data["status"]).starts_with("采集失败")
+            })
+            .map(str::to_owned);
+        let prefix = body.len().saturating_sub(1);
+        let tag = Self::etag(&body);
+        Self {
+            body: Arc::new(body),
+            tag,
+            capture,
+            prefix,
+        }
+    }
+    fn etag(body: &str) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        body.hash(&mut hash);
+        format!("\"{:x}\"", hash.finish())
+    }
+    fn merge(&mut self, board: &V) {
+        let Some(capture) = &self.capture else {
+            return;
+        };
+        if board["captured"].as_str() != Some(capture.as_str()) {
+            return;
+        }
+        // A matched publication is always a nonempty JSON object, with no
+        // agents key. Retain its contents up to the final closing brace.
+        let body = Arc::make_mut(&mut self.body);
+        body.truncate(self.prefix);
+        body.push_str(",\"agents\":");
+        body.push_str(&board.to_string());
+        body.push('}');
+        self.tag = Self::etag(body);
+    }
+}
 // A speculative browser connection can remain idle while the TUI needs /feed.
 // Bound the queue and worker count, and enforce a total read deadline.
 fn clients(feed: &Feed) -> Result<std::sync::mpsc::SyncSender<TcpStream>> {
@@ -79,11 +142,10 @@ fn serve(mut socket: TcpStream, feed: &Feed) -> Result<()> {
         Some("GET /feed HTTP/1.1")
             if req.lines().any(|l| l.eq_ignore_ascii_case("X-Fins: desk")) =>
         {
-            let body = feed.read().unwrap().clone();
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut hash = DefaultHasher::new();
-            body.hash(&mut hash);
-            let tag = format!("\"{:x}\"", hash.finish());
+            let (body, tag) = {
+                let data = feed.read().unwrap();
+                (Arc::clone(&data.body), data.tag.clone())
+            };
             if req
                 .lines()
                 .any(|l| l.eq_ignore_ascii_case(&format!("If-None-Match: {tag}")))
@@ -112,13 +174,27 @@ fn serve(mut socket: TcpStream, feed: &Feed) -> Result<()> {
     )?;
     Ok(())
 }
-fn research_snapshot(feed: &Feed) -> Result<V> {
-    let mut snapshot = serde_json::from_str::<V>(&feed.read().unwrap())?;
-    if let Some(obj) = snapshot.as_object_mut() {
-        obj.remove("flows");
-        obj.remove("agents");
+fn research_snapshot(mut data: V) -> V {
+    // Only fields needed by the local study pipeline cross this boundary.
+    if let Some(map) = data.as_object_mut() {
+        map.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "captured"
+                    | "quotes"
+                    | "plan"
+                    | "goal"
+                    | "hot"
+                    | "heatTime"
+                    | "news"
+                    | "notes"
+                    | "breadth"
+                    | "validation"
+                    | "due"
+            )
+        });
     }
-    Ok(snapshot)
+    data
 }
 fn research(c: &Config, d: &V) -> V {
     let mut out = json!({});
@@ -177,7 +253,7 @@ fn research(c: &Config, d: &V) -> V {
     }
     out
 }
-fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
+fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) -> V {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
     data["flows"] = flows::snapshot(c);
     data["build"] = json!(env!("FINS_BUILD"));
@@ -191,21 +267,15 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) {
     data["breadth"] = breadth::cached();
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
-    let mut lock = feed.write().unwrap();
     if status.starts_with("采集失败") {
         data["agents"] = json!({"error":"采集失败，待执行研究已撤销"})
     }
-    *lock = data.to_string();
+    let next = Publication::new(&data);
+    *feed.write().unwrap() = next;
+    research_snapshot(data)
 }
 fn merge_board(channel: &Feed, board: V) {
-    let mut lock = channel.write().unwrap();
-    if let Ok(mut current) = serde_json::from_str::<V>(&lock)
-        && current["captured"] == board["captured"]
-        && !clean(&current["status"]).starts_with("采集失败")
-    {
-        current["agents"] = board;
-        *lock = current.to_string()
-    }
+    channel.write().unwrap().merge(&board);
 }
 pub fn run(c: &Config) -> Result<()> {
     let listener = TcpListener::bind(HOST)?;
@@ -243,11 +313,11 @@ pub fn run(c: &Config) -> Result<()> {
                     c.interval_seconds,
                     e.to_string().contains("日额度耗尽"),
                 );
-                publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay)
+                publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay);
             }
             Ok((_, seconds)) => {
                 retry.reset();
-                publish(&feed, c, "已同步", seconds);
+                let snapshot = publish(&feed, c, "已同步", seconds);
                 let t = now();
                 let tag = format!("{}-{}-{}", date(t), t.hour() >= 15, c.symbols.join(","));
                 let mut status = "已同步";
@@ -261,7 +331,6 @@ pub fn run(c: &Config) -> Result<()> {
                         status = "日线更新失败 · 使用缓存"
                     }
                 }
-                let snapshot = desk::payload()?;
                 let phase = clean(&snapshot["plan"]["phase"]);
                 if snapshot["plan"]["next"].is_null() {
                     status = "日历未确认 · 暂停价格推理";
@@ -281,8 +350,8 @@ pub fn run(c: &Config) -> Result<()> {
                     }
                 }
                 delay = seconds.saturating_sub(start.elapsed().as_secs()).max(10);
-                publish(&feed, c, status, delay);
-                let snapshot = research_snapshot(&feed)?;
+                drop(snapshot);
+                let snapshot = publish(&feed, c, status, delay);
                 degraded = status != "已同步"
                     || rows(&snapshot["news"]).is_empty()
                     || rows(&snapshot["hot"]).is_empty()
@@ -300,7 +369,7 @@ pub fn run(c: &Config) -> Result<()> {
 fn feed_is_read_only_and_conditional() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let feed = Arc::new(RwLock::new("{}".to_owned()));
+    let feed = Arc::new(RwLock::new(Publication::new(&json!({}))));
     let get = |path: &str, headers: &str| {
         let mut s = TcpStream::connect(addr).unwrap();
         write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}\r\n").unwrap();
@@ -318,6 +387,39 @@ fn feed_is_read_only_and_conditional() {
         .unwrap();
     let headers = format!("X-Fins: desk\r\nIf-None-Match: {tag}\r\n");
     assert!(get("/feed", &headers).contains("304 Not Modified"));
-    *feed.write().unwrap() = "[]".into();
+    *feed.write().unwrap() = Publication::new(&json!([]));
     assert!(get("/feed", &headers).ends_with("[]"));
+}
+
+#[test]
+fn immutable_feed_and_stale_board_isolation() {
+    let raw = json!({"captured":"one","bars":{"A":[[1,2,3]]},"quotes":{},"flows":["private"],"status":"已同步"});
+    let mut current = Publication::new(&raw);
+    let in_use = Arc::clone(&current.body);
+    let original = current.tag.clone();
+    current.merge(&json!({"captured":"previous","answer":"no"}));
+    assert_eq!(current.tag, original);
+    let first = json!({"captured":"one","answer":r#"{}" / 中文"#});
+    current.merge(&first);
+    assert_ne!(current.tag, original);
+    let old: V = serde_json::from_str(&in_use).unwrap();
+    assert_eq!(old, raw);
+    let a: V = serde_json::from_str(&current.body).unwrap();
+    assert_eq!(a["agents"], first);
+    current.merge(&json!({"captured":"one","running":0}));
+    let b: V = serde_json::from_str(&current.body).unwrap();
+    assert_eq!(b["agents"]["running"], 0);
+    assert!(b["agents"]["answer"].is_null());
+    assert_eq!(b["bars"], raw["bars"]);
+    let task = research_snapshot(b);
+    for key in ["bars", "flows", "agents"] {
+        assert!(task.get(key).is_none());
+    }
+    assert!(task["quotes"].is_object());
+    let mut failed = Publication::new(
+        &json!({"captured":"one","status":"采集失败","agents":{"error":"failed"}}),
+    );
+    let saved = failed.tag.clone();
+    failed.merge(&first);
+    assert_eq!(failed.tag, saved);
 }

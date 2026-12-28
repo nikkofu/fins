@@ -70,8 +70,8 @@ pub fn payload() -> Result<V> {
         .take(8)
         .map(|x| clean(&x["name"]))
         .collect();
-    let mut payload =
-        json!({"bars":bars,"quotes":inputs["quotes"],"plan":d["plan"],"news":news,"hot":hot});
+    let mut payload = json!({"quotes":inputs["quotes"],"plan":d["plan"],"news":news,"hot":hot});
+    payload["bars"] = bars;
     payload["captured"] = d["captured"].clone();
     if let Some(day) = d["plan"]["day"]
         .as_str()

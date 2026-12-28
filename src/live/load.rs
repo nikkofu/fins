@@ -103,10 +103,10 @@ fn local_refresh() -> Result<()> {
         let mut sample = demo(&c, t);
         sample["quotes"]["item"][0]["volume"] = json!(10000 + index);
         process_snapshot(&c, sample, t)?;
-        publish(&feed, &c, "已同步", 300);
-        scheduler.replace(Some(research_snapshot(&feed)?))?;
+        let request = publish(&feed, &c, "已同步", 300);
+        scheduler.replace(Some(request))?;
         receiver.recv_timeout(std::time::Duration::from_secs(10))?;
-        payload = payload.max(feed.read().unwrap().len());
+        payload = payload.max(feed.read().unwrap().body.len());
         {
             let next = tui::workspace_feed(&mut tag, &V::Null, addr)?.ok_or("unexpected 304")?;
             assert_eq!(rows(&next["quotes"]["item"]).len(), symbols);

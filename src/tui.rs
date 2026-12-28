@@ -8,7 +8,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::{
-    io::{IsTerminal, Read, stdout},
+    io::{BufRead, BufReader, IsTerminal, Read, stdout},
     net::TcpStream,
     time::{Duration as Wait, Instant},
 };
@@ -98,22 +98,84 @@ pub(crate) fn feed_at(tag: &mut String, server: std::net::SocketAddr) -> Result<
         stream,
         "GET /feed HTTP/1.1\r\nHost: {server}\r\nX-Fins: desk\r\n{condition}Connection: close\r\n\r\n"
     )?;
-    let mut raw = String::new();
-    stream.take(4194304).read_to_string(&mut raw)?;
-    let (header, body) = raw.split_once("\r\n\r\n").ok_or("无响应")?;
+    read_response(tag, stream)
+}
+
+fn read_response(tag: &mut String, stream: impl Read) -> Result<Option<V>> {
+    // Read just the bounded header for conditional responses. Use the exact
+    // body size once for changed snapshots, including the largest watchlist.
+    let mut reader = BufReader::new(stream);
+    let mut header = Vec::with_capacity(512);
+    while !header.ends_with(b"\r\n\r\n") {
+        if reader
+            .by_ref()
+            .take((8192 - header.len()) as u64)
+            .read_until(b'\n', &mut header)?
+            == 0
+        {
+            return Err("响应头不完整或过大".into());
+        }
+    }
+    let header = std::str::from_utf8(&header)?;
     if header.starts_with("HTTP/1.1 304 ") {
         return Ok(None);
     }
     if !header.starts_with("HTTP/1.1 200 ") {
         return Err("服务异常".into());
     }
-    let data = serde_json::from_str(body)?;
-    *tag = header
-        .lines()
-        .find_map(|l| l.strip_prefix("ETag: "))
-        .unwrap_or("")
-        .to_string();
+    let mut size = None;
+    let mut etag = None;
+    for (name, value) in header.lines().filter_map(|line| line.split_once(':')) {
+        if name.eq_ignore_ascii_case("Content-Length") {
+            if size.is_some() {
+                return Err("重复的响应长度".into());
+            }
+            size = Some(value.trim().parse::<usize>()?);
+        } else if name.eq_ignore_ascii_case("ETag") {
+            let token = value.trim();
+            if etag.is_some() || token.len() > 128 || !token.bytes().all(|c| c.is_ascii_graphic()) {
+                return Err("响应标签无效".into());
+            }
+            etag = Some(token.to_owned());
+        }
+    }
+    let n = size
+        .filter(|n| (1..=4194304).contains(n))
+        .ok_or("缺少有效响应长度")?;
+    let mut body = vec![0; n];
+    reader.read_exact(&mut body)?;
+    let data = serde_json::from_slice(&body)?;
+    *tag = etag.unwrap_or_default();
     Ok(Some(data))
+}
+
+#[test]
+fn bounded_responses_keep_last_valid_tag() {
+    let mut tag = String::new();
+    let response =
+        |head: &str, body: &str| format!("HTTP/1.1 200 OK\r\nETag: sample\r\n{head}\r\n\r\n{body}");
+    assert!(
+        read_response(&mut tag, response("Content-Length: 2", "{}").as_bytes())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(tag, "sample");
+    for broken in [
+        response("Content-Length: 4", "{}"),
+        response("Content-Length: 4194305", ""),
+        response("Content-Length: 2\r\nContent-Length: 2", "{}"),
+        response("X: foo", "{}"),
+        response("Content-Length: 2", "{]"),
+        response(&"a".repeat(8192), "{}"),
+    ] {
+        assert!(read_response(&mut tag, broken.as_bytes()).is_err());
+        assert_eq!(tag, "sample");
+    }
+    assert!(
+        read_response(&mut tag, &b"HTTP/1.1 304 Not Modified\r\n\r\n"[..])
+            .unwrap()
+            .is_none()
+    );
 }
 #[cfg(test)]
 pub(crate) fn test_page(data: V, tab: usize) -> String {
