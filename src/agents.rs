@@ -574,6 +574,14 @@ fn dispatch_at(
         return Ok(());
     }
     let mission = chief::record(d, &routes(s), t)?;
+    let still_current = |name: &str| {
+        let at = check_time();
+        role_current(name, d, t, at)
+            && (name != "review"
+                || followup::due(at).is_ok_and(|checked| {
+                    checked["model_ready"] == true && checked == mission["due_review"]
+                }))
+    };
     board["chief"] = mission.clone();
     let mut queue = Vec::new();
     for (i, (name, mut note, mut ready)) in evidence_for(d, t).into_iter().enumerate() {
@@ -600,7 +608,7 @@ fn dispatch_at(
                 let outcomes = rows(&due["outcomes"]);
                 let count =
                     |label: &str| outcomes.iter().filter(|v| v["observed"] == label).count();
-                ready = due["review_ready"] == true;
+                ready = due["model_ready"] == true;
                 note = format!(
                     "{} 收盘计划 · {} · 跟踪 {} 项 · 突破 {} · 失效 {} · 到期未见越界 {} · 需核对 {} 项",
                     clean(&due["source_day"]),
@@ -612,7 +620,8 @@ fn dispatch_at(
                     due["discrepancies"]
                 );
                 if !ready {
-                    note += " · 等待完整且一致的跟踪证据";
+                    note += " · ";
+                    note += followup::readiness(due);
                 }
             }
         }
@@ -737,7 +746,7 @@ fn dispatch_at(
                 break;
             };
             let (i, name, r, note) = queue.remove(index);
-            if !role_current(name, d, t, check_time()) {
+            if !still_current(name) {
                 board["items"][i]["status"] = json!("依据已过期");
                 continue;
             }
@@ -845,7 +854,7 @@ fn dispatch_at(
             board["tokens"] = json!(total);
             board["known"] = json!(known);
         }
-        let accepted = valid() && role_current(name, d, t, check_time());
+        let accepted = valid() && still_current(name);
         let entry = json!({"failure":failure,"call_id":id,"started":reservation["started"],"reserved_tokens":reservation["reserved_tokens"],"cost_units":reservation["cost_units"],"superseded":!accepted,"event":mission["id"],"usage":usage,"at":now().timestamp(),"ms":ms,"ok":ok,"answer":answer,"provider":r.provider,"model":r.model,"thinking":r.thinking,"input":board["items"][i]["input"]});
         state["history"]
             .as_array_mut()
@@ -1285,6 +1294,73 @@ exit 1
         s.daily_calls = 10;
         assert!(dispatch(&s, &d, &|_| panic!("unexpected worker")).is_err());
         assert_eq!(fs::read_to_string(&ledger_path).unwrap(), damaged);
+        // A locally consistent poll is insufficient when the source plan
+        // cannot be replayed. Only the isolated fake CLI may run here.
+        clear();
+        let check_time = test_market_time();
+        let original = (check_time - Duration::days(3)).with_hour(15).unwrap();
+        let raw = demo(&c, original);
+        let (_, plan) = analyze(&c, &raw, original).unwrap();
+        assert!(!rows(&plan["plans"]).is_empty());
+        let previous_path = format!("state/{}-close.json", date(original));
+        let source = json!({"captured":original.to_rfc3339(),"plan":plan,
+            "quotes":raw["quotes"],"calendar":raw["calendar"]["item"]});
+        let mut track = plan.clone();
+        for row in track["plans"].as_array_mut().unwrap() {
+            row["samples"] = json!(1);
+            row["first_asof"] = json!(check_time.timestamp_millis());
+            row["last_asof"] = row["first_asof"].clone();
+        }
+        save(
+            &format!("state/{}-tracking.json", date(check_time)),
+            &track.to_string(),
+        )
+        .unwrap();
+        let review = s.agents.remove("sentiment").unwrap();
+        s.agents.insert("review".to_string(), review);
+        let mut legacy = source.clone();
+        legacy["calendar"] = V::Null;
+        let mut changed = source.clone();
+        changed["quotes"]["item"][0]["last_price"] = json!(0.01);
+        for (invalid, proof) in [(&legacy, "legacy"), (&changed, "invalid")] {
+            save(&previous_path, &invalid.to_string()).unwrap();
+            dispatch_at(&s, &d, &display, &|| true, check_time).unwrap();
+            let current = history.borrow().last().unwrap().clone();
+            let due = &current["chief"]["due_review"];
+            assert_eq!(due["review_ready"], true);
+            assert_eq!(due["source_proof"], proof);
+            assert_eq!(due["model_ready"], false);
+            assert_eq!(current["items"][9]["status"], "等待条件");
+            assert_eq!(current["calls"], 0);
+        }
+        save(&previous_path, &source.to_string()).unwrap();
+        fs::write(&mock,r#"#!/bin/sh
+echo '{"status":"SUCCESS","response":"ok","usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}'
+"#).unwrap();
+        dispatch_at(
+            &s,
+            &d,
+            &|board| {
+                if board["running"] == 1 {
+                    save(&previous_path, &changed.to_string()).unwrap();
+                }
+                display(board);
+            },
+            &|| true,
+            check_time,
+        )
+        .unwrap();
+        let late = history.borrow().last().unwrap().clone();
+        assert_eq!(late["chief"]["due_review"]["model_ready"], true);
+        assert_eq!(late["items"][9]["status"], "依据已过期");
+        assert_eq!(late["tokens"], 7);
+        assert_eq!(late["calls"], 1);
+        save(&previous_path, &source.to_string()).unwrap();
+        dispatch_at(&s, &d, &display, &|| true, check_time).unwrap();
+        let accepted = history.borrow().last().unwrap().clone();
+        assert_eq!(accepted["items"][9]["status"], "复核完成");
+        assert_eq!(accepted["calls"], 2);
+        assert_eq!(accepted["tokens"], 14);
         s.reserve_tokens = 0;
         assert!(validate(&s).is_err());
         fs::write(&mock, "#!/bin/sh\nsleep 5\n").unwrap();

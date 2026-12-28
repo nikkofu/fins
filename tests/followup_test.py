@@ -45,8 +45,18 @@ class Followup(unittest.TestCase):
             bars.write_text(json.dumps({"S":[[ms,10,12,9,10,10]]}))
             resolved=run()
             self.assertTrue(resolved["review_ready"])
+            self.assertEqual(resolved["source_proof"],"invalid")
+            self.assertFalse(resolved["model_ready"])
             self.assertEqual(resolved["outcomes"][0]["observed"],"观察到突破")
             self.assertEqual(resolved["discrepancies"],0)
+            case.write_text(json.dumps({"plan":{**plan,"plans":[dict(symbol="S",trigger=11,invalidate=9,close=10)]},
+                "captured":"2024-01-02T15:05:00+08:00"}))
+            legacy=run()
+            self.assertTrue(legacy["review_ready"])
+            self.assertEqual(legacy["source_proof"],"legacy")
+            self.assertFalse(legacy["model_ready"])
+            stdout=subprocess.check_output([BINARY,"followup","20240102"],cwd=folder,timeout=4)
+            self.assertIn("仅供本地核对",stdout.decode())
 
 
 if __name__=="__main__":unittest.main()

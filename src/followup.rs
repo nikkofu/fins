@@ -221,25 +221,52 @@ pub fn from_close(close: &V, t: Time) -> Result<V> {
     let target = close["plan"]["next"].as_str().ok_or("缺少目标日期")?;
     let day = parse_day(target)?;
     let path = format!("state/{target}-tracking.json");
-    let tracking = if day > t.date_naive() {
+    let file = std::path::Path::new(&path);
+    let tracking = if day > t.date_naive() || (!file.is_symlink() && !file.try_exists()?) {
         V::Null
     } else {
-        match fs::read_to_string(path) {
-            Ok(s) => serde_json::from_str(&s)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => V::Null,
-            Err(e) => return Err(e.into()),
-        }
+        serde_json::from_str(&provider::read_limited(file, 4_194_304)?)?
     };
-    let end = day == t.date_naive() && t.hour() >= 15 && records::close(Some(target)).is_ok();
+    let target_close = if day == t.date_naive() && t.hour() >= 15 {
+        records::lookup_close(Some(target))?
+    } else {
+        None
+    };
+    let end = target_close.is_some();
     let bars = if (end || day < t.date_naive()) && !rows(&close["plan"]["plans"]).is_empty() {
-        fs::read_to_string("state/history.json")
+        provider::read_limited(std::path::Path::new("state/history.json"), 16 * 1024 * 1024)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
     } else {
         V::Null
     };
-    assess(close, &tracking, &bars, t, end)
+    let mut report = assess(close, &tracking, &bars, t, end)?;
+    // History can describe a quote without authorizing a new model task.
+    let source = records::verify_close(close, t).unwrap_or("invalid");
+    let target_ok = t.hour() < 15
+        || target_close
+            .as_ref()
+            .is_some_and(|v| matches!(records::verify_close(v, t), Ok("verified")));
+    report["source_proof"] = json!(source);
+    report["model_ready"] = json!(
+        report["review_ready"] == true
+            && source == "verified"
+            && day == t.date_naive()
+            && target_ok
+    );
+    Ok(report)
+}
+
+pub(crate) fn readiness(report: &V) -> &'static str {
+    match report["source_proof"].as_str() {
+        Some("legacy") => "旧档案缺少规则或日历，仅供本地核对",
+        Some("verified") if report["model_ready"] == true => {
+            "原计划和当日观察可核对，模型任务另受预算与时效约束"
+        }
+        Some("verified") => "原计划重算一致，未达到当日自动复核条件",
+        _ => "原收盘证据无法重算，暂停模型复核",
+    }
 }
 
 pub fn due(t: Time) -> Result<V> {
@@ -278,6 +305,7 @@ pub fn cli() -> Result<()> {
         clean(&result["phase"]),
         rows(&result["outcomes"]).len()
     );
+    outln!("{}", readiness(&result));
     for item in rows(&result["outcomes"]) {
         outln!(
             "{}   轮询 {}   日线 {}  {}",

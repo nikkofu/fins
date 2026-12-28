@@ -3,49 +3,7 @@
 use super::*;
 use std::io::BufRead;
 
-fn verify_close(close: &V, t: Time) -> Result<&'static str> {
-    let plan = &close["plan"];
-    let at = close["captured"]
-        .as_str()
-        .ok_or("收盘时间缺失")?
-        .parse::<Time>()?
-        .with_timezone(t.offset());
-    if date(at) != plan["day"] || at > t || at.hour() < 15 || plan["confirmed"] != true {
-        return Err("收盘时间与计划日不一致".into());
-    }
-    let r = &plan["rules"];
-    if r.is_null() || close["calendar"].is_null() {
-        return Ok("legacy");
-    }
-    let c = checked_config(Config {
-        symbols: serde_json::from_value(r["symbols"].clone())?,
-        goal: String::new(),
-        min_gain: r["min_gain"].as_f64().ok_or("缺少涨幅下限")?,
-        max_gain: r["max_gain"].as_f64().ok_or("缺少涨幅上限")?,
-        min_breadth: r["min_breadth"].as_f64().ok_or("缺少上涨比例")?,
-        interval_seconds: 300,
-        auto_review: false,
-    })?;
-    let input = json!({"calendar":{"item":close["calendar"]},"quotes":close["quotes"]});
-    let (_, replayed) = analyze(&c, &input, at)?;
-    if !chief::price_ready(close, at)
-        || [
-            "day",
-            "next",
-            "plans",
-            "screens",
-            "confirmed",
-            "rules",
-            "breadth",
-            "reasons",
-        ]
-        .iter()
-        .any(|k| plan[*k] != replayed[*k])
-    {
-        return Err("原始报价、日历和筛选记录重算不一致，暂停生成简报".into());
-    }
-    Ok("verified")
-}
+use crate::records::verify_close;
 
 fn archived_counter(close: &V) -> Option<String> {
     let plan = &close["plan"];

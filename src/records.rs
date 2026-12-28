@@ -190,6 +190,50 @@ fn unmeasured_memory_is_not_zero() {
     assert_eq!(v["elapsed_p95_ms"], 24);
 }
 
+pub(crate) fn verify_close(close: &V, t: Time) -> Result<&'static str> {
+    let plan = &close["plan"];
+    let at = close["captured"]
+        .as_str()
+        .ok_or("收盘时间缺失")?
+        .parse::<Time>()?
+        .with_timezone(t.offset());
+    if date(at) != plan["day"] || at > t || at.hour() < 15 || plan["confirmed"] != true {
+        return Err("收盘时间与计划日不一致".into());
+    }
+    let r = &plan["rules"];
+    if r.is_null() || close["calendar"].is_null() {
+        return Ok("legacy");
+    }
+    let c = checked_config(Config {
+        symbols: serde_json::from_value(r["symbols"].clone())?,
+        goal: String::new(),
+        min_gain: r["min_gain"].as_f64().ok_or("缺少涨幅下限")?,
+        max_gain: r["max_gain"].as_f64().ok_or("缺少涨幅上限")?,
+        min_breadth: r["min_breadth"].as_f64().ok_or("缺少上涨比例")?,
+        interval_seconds: 300,
+        auto_review: false,
+    })?;
+    let input = json!({"calendar":{"item":close["calendar"]},"quotes":close["quotes"]});
+    let (_, replayed) = analyze(&c, &input, at)?;
+    if !chief::price_ready(close, at)
+        || [
+            "day",
+            "next",
+            "plans",
+            "screens",
+            "confirmed",
+            "rules",
+            "breadth",
+            "reasons",
+        ]
+        .iter()
+        .any(|k| plan[*k] != replayed[*k])
+    {
+        return Err("原始报价、日历和筛选记录重算不一致，暂停生成简报".into());
+    }
+    Ok("verified")
+}
+
 /// Inspect confirmed closing observations without using today's screening parameters.
 pub fn close(requested: Option<&str>) -> Result<V> {
     lookup_close(requested)?.ok_or_else(|| "没有已确认的收盘证据".into())
@@ -228,8 +272,9 @@ pub fn lookup_close(requested: Option<&str>) -> Result<Option<V>> {
                 && item["plan"]["next"].is_string()
         };
         let path = format!("state/{day}-close.json");
-        if std::path::Path::new(&path).exists() {
-            let mut snapshot: V = serde_json::from_str(&fs::read_to_string(path)?)?;
+        let file = std::path::Path::new(&path);
+        if file.is_symlink() || file.try_exists()? {
+            let mut snapshot: V = serde_json::from_str(&provider::read_limited(file, 4_194_304)?)?;
             if !valid(&snapshot) {
                 return Err("收盘存档异常".into());
             }
@@ -238,6 +283,9 @@ pub fn lookup_close(requested: Option<&str>) -> Result<Option<V>> {
         }
         let path = format!("state/{day}.jsonl");
         if std::path::Path::new(&path).try_exists()? {
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err("收盘日志不是普通文件".into());
+            }
             let file = fs::File::open(&path)?;
             let mut latest = None;
             for row in std::io::BufReader::new(file).lines() {

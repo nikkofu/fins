@@ -360,6 +360,7 @@ impl App {
             let mut lines = vec![];
             let (label, color) = match kind.as_str() {
                 "隔日复核" => {
+                    lines.push(followup::readiness(e).into());
                     lines.push(format!(
                         "目标 {} · {} · 需核对 {} 项",
                         val(&e["target_day"]),
