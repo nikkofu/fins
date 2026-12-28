@@ -25,6 +25,52 @@ pub fn schedule(t: Time, open: bool, known: bool, base: u64) -> (&'static str, u
     let remaining = ((boundary - minute) * 60 - t.second()) as u64;
     (label, interval.max(base).min(remaining.max(10)))
 }
+// A failed request after wake should not inherit the previous overnight sleep.
+// Bound retries by the next Shanghai session boundary and the configured pace.
+#[derive(Default)]
+pub struct Retry {
+    failures: u32,
+    phase: Option<&'static str>,
+}
+impl Retry {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+    pub fn failed(&mut self, t: Time, base: u64, quota: bool) -> u64 {
+        let (phase, _) = schedule(t, true, false, base);
+        if self.phase != Some(phase) {
+            self.reset();
+        }
+        self.phase = Some(phase);
+        if quota {
+            let seconds = 86400 - u64::from(t.num_seconds_from_midnight());
+            return seconds.clamp(10, 3600);
+        }
+        let ceiling = match phase {
+            "盘前" => 600,
+            "上午盘" | "下午盘" | "收盘核验" => 900,
+            "午休" => 900,
+            _ => 3600,
+        };
+        let delay = base
+            .saturating_mul(1_u64 << self.failures.min(6))
+            .min(ceiling.max(base));
+        self.failures = self.failures.saturating_add(1);
+        let (_, until_boundary) = schedule(t, true, false, 86400);
+        delay.min(until_boundary)
+    }
+}
+pub fn wait(delay: u64) {
+    let deadline = now().timestamp().saturating_add(delay as i64);
+    loop {
+        let remaining = deadline - now().timestamp();
+        if remaining <= 0 {
+            break;
+        }
+        pause(remaining.min(15) as u64);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,6 +84,28 @@ mod tests {
         assert!(!fresh(t, t + Duration::seconds(11)));
         assert!(!fresh(t, time("09:55")));
         assert!(!fresh(time("12:00"), time("12:00")));
+    }
+    #[test]
+    fn retry_is_scoped_to_current_session() {
+        let mut retry = Retry::default();
+        for _ in 0..6 {
+            retry.failed(time("02:00"), 300, false);
+        }
+        assert_eq!(retry.failed(time("09:02"), 300, false), 300);
+        assert_eq!(retry.failed(time("09:07"), 300, false), 600);
+        assert_eq!(retry.failed(time("09:28"), 300, false), 120);
+        assert_eq!(retry.failed(time("09:30"), 300, false), 300);
+        assert_eq!(retry.failed(time("09:35"), 300, false), 600);
+        assert_eq!(retry.failed(time("09:45"), 300, false), 900);
+        assert_eq!(retry.failed(time("11:30"), 300, false), 60);
+        assert_eq!(retry.failed(time("12:59"), 300, false), 60);
+        assert_eq!(retry.failed(time("14:59"), 300, false), 60);
+        assert_eq!(retry.failed(time("15:00"), 300, false), 300);
+        retry.reset();
+        assert_eq!(retry.failed(time("15:02"), 300, false), 300);
+        assert_eq!(retry.failed(time("09:12"), 300, true), 3600);
+        assert_eq!(retry.failed(time("23:59"), 300, true), 60);
+        assert_eq!(retry.failed(time("09:02"), 1800, false), 1680);
     }
     #[test]
     fn boundaries() {

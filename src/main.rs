@@ -508,22 +508,29 @@ fn main() -> Result<()> {
         "review" => agents::manual_review()?,
         "run" => {
             env::var("FUYAO_API_KEY").map_err(|_| "请设置 FUYAO_API_KEY")?;
-            let mut delay = c.interval_seconds;
+            let mut retry = session::Retry::default();
             loop {
+                let delay;
                 match cycle(&c) {
                     Ok((r, seconds)) => {
                         if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                             print!("\x1b[2J\x1b[H")
                         }
                         println!("{r}下次采集约 {seconds} 秒后");
+                        retry.reset();
                         delay = seconds
                     }
                     Err(e) => {
                         eprintln!("{} 采集失败，旧快照已失效 {e}", now());
-                        delay = (delay * 2).min(3600).max(c.interval_seconds)
+                        delay = retry.failed(
+                            now(),
+                            c.interval_seconds,
+                            e.to_string().contains("日额度耗尽"),
+                        );
+                        eprintln!("计划约 {delay} 秒后再核对");
                     }
                 }
-                pause(delay)
+                session::wait(delay)
             }
         }
         _ => {

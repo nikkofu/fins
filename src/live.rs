@@ -223,7 +223,7 @@ pub fn run(c: &Config) -> Result<()> {
             .arg(format!("http://{HOST}"))
             .status();
     }
-    let mut delay = c.interval_seconds;
+    let mut retry = session::Retry::default();
     let mut last_scan = breadth::cached()["checked"].as_i64().unwrap_or_default();
     loop {
         let start = std::time::Instant::now();
@@ -232,14 +232,19 @@ pub fn run(c: &Config) -> Result<()> {
         let result = cycle(c);
         let success = result.is_ok();
         let mut degraded = false;
+        let delay;
         match result {
             Err(e) => {
-                delay = (delay * 2).min(3600).max(c.interval_seconds);
+                delay = retry.failed(
+                    now(),
+                    c.interval_seconds,
+                    e.to_string().contains("日额度耗尽"),
+                );
                 publish(&feed, c, &format!("采集失败 · {e} · 仅显示缓存"), delay)
             }
             Ok((_, seconds)) => {
-                delay = seconds;
-                publish(&feed, c, "已同步", delay);
+                retry.reset();
+                publish(&feed, c, "已同步", seconds);
                 let t = now();
                 let tag = format!("{}-{}-{}", date(t), t.hour() >= 15, c.symbols.join(","));
                 let mut status = "已同步";
@@ -263,7 +268,7 @@ pub fn run(c: &Config) -> Result<()> {
                 if snapshot["plan"]["open"] == true
                     && matches!(phase.as_str(), "上午盘" | "下午盘" | "午休" | "收盘核验")
                     && t.timestamp() - last_scan >= 3600
-                    && delay >= 180
+                    && seconds >= 180
                 {
                     last_scan = t.timestamp();
                     pause(2);
@@ -285,11 +290,7 @@ pub fn run(c: &Config) -> Result<()> {
         if let Err(e) = records::sample(start, success, degraded, before, delay) {
             eprintln!("采样失败 {e}")
         }
-        let deadline = now().timestamp() + delay as i64;
-        while now().timestamp() < deadline {
-            let remaining = (deadline - now().timestamp()).clamp(1, 15);
-            pause(remaining as u64);
-        }
+        session::wait(delay);
     }
 }
 #[test]
