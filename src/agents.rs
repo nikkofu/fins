@@ -187,6 +187,14 @@ fn validate(s: &Settings) -> Result<()> {
     }
     Ok(())
 }
+fn chat_args(r: &Route) -> Vec<String> {
+    let mut flags = args(r);
+    if r.provider == "opencode" {
+        flags.retain(|v| v != "--standalone");
+        flags.push("--archived".into());
+    }
+    flags
+}
 fn args(r: &Route) -> Vec<String> {
     let mut v: Vec<String> = match r.provider.as_str() {
         "codex" => vec![
@@ -359,7 +367,11 @@ fn invoke_with(
             .env_remove("TUSHARE_TOKEN")
             .env("PWD", &dir)
             .process_group(0)
-            .args(args(r))
+            .args(if cancel.is_some() {
+                chat_args(r)
+            } else {
+                args(r)
+            })
             .stdin(Stdio::null())
             .stderr(fs::File::create(dir.join("diagnostic"))?);
         let output = dir.join("events");
@@ -1003,6 +1015,12 @@ mod tests {
         for route in flash.values() {
             let flags = args(route);
             assert!(flags.contains(&"--standalone".into()));
+            let chat = chat_args(route);
+            assert!(chat.contains(&"--archived".into()) && chat.contains(&"plan".into()));
+            assert!(!chat.iter().any(|v| matches!(
+                v.as_str(),
+                "--standalone" | "--continue" | "--session" | "--auto" | "--yolo"
+            )));
             assert!(flags.contains(&"opencode/deepseek-v4.1-flash-free#max".into()));
         }
         r.provider = "codex".into();
