@@ -125,7 +125,7 @@ def hourly_evidence(samples,runs,cycle_times,anchor,expected):
     return hours
 
 
-def report(log, *, recovery=False, hourly=False, observations=None):
+def report(log, *, recovery=False, hourly=False, observations=None, sources=False):
     samples, bad = points(log) if observations is None else observations
     if not samples:
         return dict(samples=0, malformed=bad, verdict="pending")
@@ -223,6 +223,9 @@ def report(log, *, recovery=False, hourly=False, observations=None):
     issues = [k for k in ("missing_minutes","cycle_deadline_misses","clock_reversals","offline","overdue","browser_failures",
               "mock_failures","failed","degraded","malformed") if stats[k]]
     stats["recovery"]=recovery_stats(runs,cycle_times)
+    if sources:
+        from source_report import summarize
+        stats["sources"]=summarize(runs)
     if hourly:
         stats["hours"]=hourly_evidence(samples,runs,cycle_times,anchor,expected)
         # A late closing probe is real evidence, but cannot fill an earlier minute.

@@ -81,7 +81,7 @@ def window_name(state,requested):
     return name
 
 
-def assess(root,requested=None,now=None,*,hourly=False,gaps=False,sleep_events=False):
+def assess(root,requested=None,now=None,*,hourly=False,gaps=False,sleep_events=False,sources=False):
     state=root/"state"
     name=window_name(state,requested)
     now=time.time() if now is None else now
@@ -101,7 +101,8 @@ def assess(root,requested=None,now=None,*,hourly=False,gaps=False,sleep_events=F
     if last<start:raise ValueError("clock reversal")
     for related in state.glob("????????-health.jsonl"):
         if related.is_symlink() or not related.is_file():raise ValueError("unexpected health file")
-    summary=report(path,hourly=hourly,observations=(samples,bad))
+    summary=report(path,hourly=hourly,observations=(samples,bad),sources=sources)
+    if sources:result["sources"]=summary["sources"]
     if gaps or sleep_events:
         result["gaps"]=gap_report.details(samples,include_sleep=sleep_events)
     if hourly:
@@ -219,6 +220,9 @@ def render(r):
                 rec=g["recovery"]
                 span=f"{rec['longest_s']} 秒" if rec["longest_s"] is not None else "未知"
                 print(f"       异常 {rec['incidents']} 段   已见恢复 {rec['recovered']}   未见恢复 {rec['outstanding']}   最长恢复间隔 {span}")
+    if "sources" in r:
+        from source_report import render_sources
+        render_sources(r["sources"])
     if r.get("hours"):
         render_hours(r["hours"])
         if closing:=r.get("closing_probe"):
@@ -236,8 +240,9 @@ def main():
     parser.add_argument("--hours",action="store_true",help="逐小时查看采集质量和内存")
     parser.add_argument("--gaps",action="store_true",help="列出漏采区间和两端供电状态")
     parser.add_argument("--sleep-events",action="store_true",help="本机只读关联 macOS 睡眠与唤醒记录，含 --gaps")
+    parser.add_argument("--sources",action="store_true",help="核对窗口内来源请求与失败分类")
     args=parser.parse_args()
-    try:r=assess(ROOT,args.window,hourly=args.hours,gaps=args.gaps,sleep_events=args.sleep_events)
+    try:r=assess(ROOT,args.window,hourly=args.hours,gaps=args.gaps,sleep_events=args.sleep_events,sources=args.sources)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         r=dict(status="review",candidate_covered=False,gates={},actions=["窗口记录缺失、无效或不可读，请核对窗口名与本机原始文件"])
     if args.json:print(json.dumps(r,ensure_ascii=False,indent=2,allow_nan=False))

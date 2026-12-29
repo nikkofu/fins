@@ -299,6 +299,8 @@ mod tests {
         }
         for e in [
             Issue::Tls,
+            Issue::TlsHandshake,
+            Issue::Certificate,
             Issue::Permission,
             Issue::Payload,
             Issue::NotReady,
