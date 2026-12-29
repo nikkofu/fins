@@ -295,6 +295,7 @@ struct App {
     train: bool,
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
+    indicators: bool,
     sources: Option<String>,
     source_scroll: usize,
     previous: Vec<Line>,

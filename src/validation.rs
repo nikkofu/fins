@@ -362,6 +362,22 @@ pub(crate) fn current() -> Result<V> {
     Ok(v)
 }
 
+pub(crate) fn months(block: &V) -> Vec<V> {
+    let mut groups = BTreeMap::<String, Vec<&V>>::new();
+    for item in rows(&block["audit"]) {
+        if let Some(month) = item["entry"].as_str().and_then(|d| d.get(..6)) {
+            groups.entry(month.into()).or_default().push(item);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(month, items)| {
+            let mut summary = by_session(&json!({"audit":items}));
+            summary["month"] = json!(month);
+            summary
+        })
+        .collect()
+}
 fn check_current() -> Result<V> {
     let v = current()?;
     if v["verified"] != true {
@@ -370,7 +386,7 @@ fn check_current() -> Result<V> {
     Ok(json!({"experiment":v["experiment"],"verified":true,
         "matches_current_settings":config().ok().map(|c|matches_settings(&v,&c)),
         "original_build":v["build"],"verifier_build":env!("FINS_BUILD"),
-        "method":v["method"],"asof":v["holdout"]["last"],"session_summary":v["session_summary"]}))
+        "method":v["method"],"asof":v["holdout"]["last"],"session_summary":v["session_summary"],"holdout_months":months(&v["holdout"])}))
 }
 
 pub fn run() -> Result<()> {

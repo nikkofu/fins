@@ -83,6 +83,15 @@ with tempfile.TemporaryDirectory() as folder:
     checked=json.loads(run("--check",fee="bad"))
     assert checked["verified"] and checked["matches_current_settings"]
     assert checked["experiment"]==experiment
+    trades=saved["holdout"]["audit"]
+    assert sum(m["matched"] for m in checked["holdout_months"])==len(trades)
+    for month in checked["holdout_months"]:
+        days={r["entry"] for r in trades if r["entry"].startswith(month["month"])}
+        means=[]
+        for day in days:
+            group=[100*(r["net"]-r["baseline"]) for r in trades if r["entry"]==day]
+            means.append(sum(group)/len(group))
+        assert month["days"]==len(days) and abs(month["excess_pct"]-sum(means)/len(days))<1e-9
     for part in ("train","holdout"):
         trades=saved[part]["audit"]
         dates_with_trades={row["entry"] for row in trades}

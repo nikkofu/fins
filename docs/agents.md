@@ -147,3 +147,9 @@ agents.toml 中 reserve_tokens 在每次模型启动前占用当日额度。收�
 `./start.sh review` 是显式的一次 Codex 调用。它读取最近本机报告 state/latest.txt，拒绝链接、空文件与超过 32 KiB 的报告。提示词包含自选、新闻与判断依据。仅在确认允许发往模型提供方后执行。手动任务在独立临时目录中运行，使用只读模式，最长 120 秒。不会继承扶摇、Tushare 和 GitHub 的指定令牌变量；仍会使用现有的 Codex 登录信息与配置环境。临时目录不能替代完整的系统级隔离。
 
 正常结束时标准输出是复核结果，标准错误显示独立的本次用量提示。手动任务不计入自动调度额度。失败只显示固定诊断。可运行 `python3 tests/manual_test.py`，它只使用临时模拟 CLI、合成报告和模拟凭据。
+
+### OpenCode Flash 轻任务
+
+将 examples/agents.flash.toml 复制到项目根目录 agents.flash.toml 可启用两个独立角色。请先确认已有配置没有重复的 news 或 heat，且 limits.opencode 已配置。news 用前三条有效快讯，heat 用热榜前五名，分别冷却 300、600 秒，只在正常采集后且证据有效、已变化时调度。共享每日调用、Token 和并发限制，达到上限就停止。若配置了费用上限，还需为 opencode 设置费用单位。
+
+模型为 opencode/deepseek-v4.1-flash-free#max。OpenCode 使用独立服务和 plan 角色，不连接已有交互会话。启用后所选标题或热榜名称会发送给外部模型。Free 为模型标识，不保证额度。删除本地附加文件并重启新版服务即可停用。旧服务不读取该文件。

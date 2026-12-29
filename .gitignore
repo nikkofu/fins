@@ -27,3 +27,5 @@
 /fins.toml
 /agents.toml
 __pycache__/
+
+/agents.flash.toml

@@ -66,7 +66,10 @@ impl Key {
                 .chars()
                 .any(|ch| ch.is_control() || ch.is_whitespace())
             || (value.get("thinking").is_some()
-                && !matches!(thinking, Some("" | "low" | "medium" | "high" | "xhigh")))
+                && !matches!(
+                    thinking,
+                    Some("" | "low" | "medium" | "high" | "xhigh" | "max")
+                ))
         {
             return None;
         }

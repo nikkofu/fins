@@ -168,6 +168,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(None,("演示 · 合成数据","研究任务","推理中 0","快讯与热度","90.0%","反例  ·"))
         check(b"/SIM.C\r","1 / 3")
         check(b"\r","日 K   SIM.C")
+        check(b"m",("RSI14","BOLL20"))
         check(b"\x1b[D","2026-06-10")
         check(b"i","演示 来源  SIM.C")
         check(b"\x1b","2026-06-10")

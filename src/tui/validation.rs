@@ -170,6 +170,18 @@ impl App {
         if let Some(id) = r["experiment"].as_str() {
             p.detail.push(format!("实验编号 {id}"))
         }
+        if !self.train && (r["verified"] == true || self.demo_time.is_some()) {
+            p.detail.push("留出段 · 按入场月核对（日等权）".into());
+            for m in crate::validation::months(block).iter().rev() {
+                p.detail.push(format!(
+                    "{}   {} 笔 / {} 天   相对基准 {:+.3} 个百分点",
+                    val(&m["month"]),
+                    val(&m["matched"]),
+                    val(&m["days"]),
+                    m["excess_pct"].as_f64().unwrap()
+                ));
+            }
+        }
         p.detail
             .push("模拟开盘成交。日线无法验证排队与流动性，不能据此推算实际账户收益。".into());
         p

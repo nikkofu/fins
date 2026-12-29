@@ -57,6 +57,43 @@ fn mean(bars: &[Candle], n: usize) -> String {
         .sum::<f64>();
     format!("{avg:.2}")
 }
+fn indicators(bars: &[Candle]) -> String {
+    let mut out = String::from("RSI14 —");
+    if bars.len() >= 15 {
+        let (mut up, mut down) = (0., 0.);
+        for (i, pair) in bars.windows(2).enumerate() {
+            let delta = pair[1].close - pair[0].close;
+            let gain = delta.max(0.);
+            let loss = (-delta).max(0.);
+            if i < 14 {
+                up += gain / 14.;
+                down += loss / 14.;
+            } else {
+                up = (13. * up + gain) / 14.;
+                down = (13. * down + loss) / 14.;
+            }
+        }
+        let rsi = if up + down == 0. {
+            50.
+        } else {
+            100. * up / (up + down)
+        };
+        out = format!("RSI14 {rsi:.1}");
+    }
+    if bars.len() >= 20 {
+        let last = &bars[bars.len() - 20..];
+        let avg = last.iter().map(|x| x.close).sum::<f64>() / 20.;
+        let sigma = (last.iter().map(|x| (x.close - avg).powi(2)).sum::<f64>() / 20.).sqrt();
+        out += &format!(
+            "   BOLL20 下 {:.2} 中 {avg:.2} 上 {:.2}",
+            avg - 2. * sigma,
+            avg + 2. * sigma
+        );
+    } else {
+        out += "   BOLL20 —"
+    }
+    out
+}
 fn simple(color: Color, text: impl Into<String>) -> Line {
     vec![(color, text.into())]
 }
@@ -124,7 +161,7 @@ impl Inspection {
                 if app.paused { " · 暂停" } else { "" }
             ),
         )];
-        let back = "i 来源   Enter / Esc 返回   q 退出";
+        let back = "m 指标   i 来源   Enter / Esc 返回   q 退出";
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "日 K 窗口至少 36 × 14"));
             return finish(out, h, back);
@@ -208,6 +245,15 @@ impl Inspection {
             ));
             out.push(simple(BASE, ma));
         }
+        if app.indicators {
+            let text = indicators(&bars[..=idx]);
+            for line in wrap(&text, w)
+                .into_iter()
+                .take(h.saturating_sub(out.len() + 6))
+            {
+                out.push(simple(TEAL, line));
+            }
+        }
         let volume_rows = if h >= 24 { 3 } else { 1 };
         let height = h - out.len() - volume_rows - 3;
         out.extend(plot(visible, idx - start, width, height, volume_rows));
@@ -223,9 +269,9 @@ impl Inspection {
             out,
             h,
             if w >= 72 {
-                "← → 逐日  Home 最早  End 跟随  +/- 缩放  i 来源  Esc 返回  q 退出"
+                "← → 逐日  Home 最早  End 跟随  +/- 缩放  m 指标  i 来源  Esc 返回  q 退出"
             } else {
-                "← → 逐日  +/- 缩放  Esc 返回"
+                "← → 逐日  m 指标  Esc 返回"
             },
         )
     }
@@ -238,6 +284,7 @@ impl App {
         }
         if let Some(chart) = &mut self.chart {
             match key {
+                Key::Char('m') => self.indicators = !self.indicators,
                 Key::Enter | Key::Esc => self.chart = None,
                 Key::Left | Key::Right | Key::Char('h' | 'l') | Key::Home | Key::End => {
                     chart.shift(&self.data["bars"][&chart.symbol], key);
@@ -434,4 +481,20 @@ mod tests {
         }
         assert_eq!(chart.render(&app, 12, 3).len(), 3);
     }
+}
+
+#[test]
+fn momentum_and_bands_follow_the_cursor() {
+    let data = json!(
+        (1..=21)
+            .map(|i| json!([1700000000000_i64 + i * 86400000_i64, 1, 30, 1, i, 1]))
+            .collect::<Vec<_>>()
+    );
+    let bars = candles(&data).unwrap();
+    assert_eq!(indicators(&bars[..14]), "RSI14 —   BOLL20 —");
+    assert_eq!(
+        indicators(&bars[..20]),
+        "RSI14 100.0   BOLL20 下 -1.03 中 10.50 上 22.03"
+    );
+    assert!(indicators(&bars).contains("中 11.50"));
 }

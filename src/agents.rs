@@ -84,6 +84,21 @@ fn settings(legacy: bool) -> Result<Settings> {
         Err(e) => return Err(e.into()),
     };
     let mut s: Settings = toml::from_str(&text)?;
+    let extra = std::path::Path::new("agents.flash.toml");
+    if extra.try_exists()? || extra.is_symlink() {
+        let additions: Map<String, Route> = toml::from_str(&provider::read_limited(extra, 16384)?)?;
+        for (name, route) in additions {
+            if !matches!(name.as_str(), "news" | "heat")
+                || route.provider != "opencode"
+                || route.model != "opencode/deepseek-v4.1-flash-free"
+                || route.thinking != "max"
+                || s.agents.contains_key(&name)
+            {
+                return Err("独立快讯或热榜配置冲突".into());
+            }
+            s.agents.insert(name, route);
+        }
+    }
     if legacy && !s.agents.get("risk").is_some_and(|r| r.enabled) {
         s.agents.insert(
             "risk".into(),
@@ -159,10 +174,10 @@ fn validate(s: &Settings) -> Result<()> {
                         .flatten()
                         .any(|seconds| !(r.ttl..=86400).contains(&seconds))
             })
-            || !matches!(
+            || !(matches!(
                 r.thinking.as_str(),
                 "" | "low" | "medium" | "high" | "xhigh"
-            )
+            ) || (r.provider == "opencode" && r.thinking == "max"))
             || r.model.starts_with('-')
             || r.model.chars().any(char::is_whitespace)
             || (r.provider == "opencode" && !r.thinking.is_empty() && r.model.is_empty())
@@ -193,7 +208,7 @@ fn args(r: &Route) -> Vec<String> {
             "--output-format",
             "json",
         ],
-        _ => vec!["run", "--agent", "plan", "--format", "json"],
+        _ => vec!["run", "--standalone", "--agent", "plan", "--format", "json"],
     }
     .into_iter()
     .map(String::from)
@@ -918,6 +933,13 @@ mod tests {
         r.provider = "opencode".into();
         r.model = "test/m".into();
         assert!(args(&r).contains(&"test/m#low".into()));
+        let flash: Map<String, Route> =
+            toml::from_str(include_str!("../examples/agents.flash.toml")).unwrap();
+        for route in flash.values() {
+            let flags = args(route);
+            assert!(flags.contains(&"--standalone".into()));
+            assert!(flags.contains(&"opencode/deepseek-v4.1-flash-free#max".into()));
+        }
         r.provider = "codex".into();
         assert!(args(&r).contains(&"read-only".into()));
         let p = json!({"at":0,"provider":"codex","model":"test/m","thinking":"low"});
