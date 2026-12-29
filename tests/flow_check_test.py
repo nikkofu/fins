@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -78,6 +79,29 @@ class FlowCheck(unittest.TestCase):
         link=self.state/"link"
         link.symlink_to(self.state/"local-flow-levels.csv")
         self.assertEqual(self.check("--levels",link,ok=False)[0]["state"],"invalid")
+
+
+    def test_backoff_uses_later_deadline_and_does_not_modify_files(self):
+        self.state.mkdir()
+        raw=(ROOT/"examples/flows.csv").read_text().strip()+"\nPRIVATE_SOURCE,601398.SH,2024-01-02,100.00\n"
+        (self.state/"supplement-flows.csv").write_text(raw)
+        (self.state/"supplement-flow-status.json").write_text(json.dumps({"issues":["cooldown"],"attempts":0}))
+        clock=self.state/"eastmoney.cooldown"
+        clock.write_text(str(time.time()-100))
+        policy=self.state/"eastmoney-backoff.json"
+        policy.write_text(json.dumps(dict(until=time.time()+7200,backoff_level=2)))
+        source=self.check()[-1]
+        self.assertIn("退避第 2 级",source["refresh"])
+        self.assertIn("冷却至",source["refresh"])
+        self.assertEqual(source["backoff_level"],2)
+        self.assertIsNotNone(source["retry_after"])
+        policy.write_text("broken")
+        self.assertIn("冷却记录异常",self.check()[-1]["refresh"])
+        policy.unlink()
+        clock.write_text(str(time.time()+3600))
+        source=self.check()[-1]
+        self.assertIn("冷却至",source["refresh"])
+        self.assertIsNone(source["backoff_level"])
 
 
 if __name__=="__main__":unittest.main()

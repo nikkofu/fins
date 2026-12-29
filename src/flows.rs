@@ -305,13 +305,17 @@ pub fn snapshot(c: &Config) -> V {
         && let Ok(info) = serde_json::from_slice::<V>(&raw)
     {
         let mut msg = refresh_message(&info).to_owned();
-        let retry = read("state/eastmoney.cooldown")
-            .ok()
-            .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-            .and_then(|v| stamp(&json!((v * 1000.).ceil() as i64)))
-            .filter(|v| *v > t);
+        let (retry, level) = match flow_limit(t) {
+            Ok(pair) => pair,
+            Err(_) => {
+                msg = "冷却记录异常 · 暂停请求".into();
+                (None, None)
+            }
+        };
         if let Some(until) = retry {
+            if let Some(n) = level.filter(|n| *n > 0) {
+                msg += &format!(" · 限流退避第 {n} 级");
+            }
             msg += &format!(" · 冷却至 {}", until.format("%m-%d %H:%M:%S"));
         }
         let requested = info
@@ -327,6 +331,7 @@ pub fn snapshot(c: &Config) -> V {
             group["last_requested"] = json!(requested);
             group["attempts"] = json!(info["attempts"].as_u64());
             group["retry_after"] = json!(retry.map(|x| x.to_rfc3339()));
+            group["backoff_level"] = json!(level);
             found = true
         }
         if !found && !rows(&info["issues"]).is_empty() {
@@ -335,6 +340,51 @@ pub fn snapshot(c: &Config) -> V {
     }
     json!(groups)
 }
+fn flow_limit(t: Time) -> Result<(Option<Time>, Option<u64>)> {
+    fn present(path: &str) -> Result<bool> {
+        let p = std::path::Path::new(path);
+        if p.is_symlink() {
+            return Err("冷却记录异常".into());
+        }
+        Ok(p.try_exists()?)
+    }
+    let epoch = "state/eastmoney.cooldown";
+    let sidecar = "state/eastmoney-backoff.json";
+    let mut end = 0.;
+    let mut level = None;
+    if present(epoch)? {
+        let value = provider::read_limited(std::path::Path::new(epoch), 64)?
+            .trim()
+            .parse::<f64>()?;
+        if !value.is_finite() || value < 0. {
+            return Err("冷却记录异常".into());
+        }
+        end = value;
+    }
+    if present(sidecar)? {
+        let raw = provider::read_limited(std::path::Path::new(sidecar), 1024)?;
+        let item: V = serde_json::from_str(&raw)?;
+        let n = item["backoff_level"].as_u64().ok_or("冷却状态异常")?;
+        let until = item["until"].as_f64().ok_or("冷却状态异常")?;
+        if n > 6
+            || until < 0.
+            || (n > 0 && until == 0.)
+            || item.as_object().is_none_or(|v| v.len() != 2)
+        {
+            return Err("冷却状态异常".into());
+        }
+        end = end.max(until);
+        level = Some(n);
+    }
+    if end >= 253402272000. {
+        return Err("冷却时间异常".into());
+    }
+    Ok((
+        stamp(&json!((end * 1000.).ceil() as i64)).filter(|v| *v > t),
+        level,
+    ))
+}
+
 fn refresh_message(info: &V) -> &'static str {
     let issues = rows(&info["issues"]);
     if issues.iter().any(|v| v == "invalid_cooldown") {

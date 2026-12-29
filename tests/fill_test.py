@@ -26,7 +26,9 @@ class Fill(unittest.TestCase):
                 self.assertEqual(r["flow"]["covered"],1)
                 s.refresh("fill",symbols)
                 self.assertEqual(mock.call_count,2)
-            (s.STATE/"eastmoney.cooldown").unlink()
+            clock=patch.object(s.time,"time",return_value=s.flow_limit()[0]+1)
+            clock.start()
+            self.addCleanup(clock.stop)
             with patch.object(s,"request",side_effect=second) as mock:
                 r=s.refresh("fill",symbols)
                 self.assertEqual([a.args[1] for a in mock.call_args_list],["B","C"])
@@ -89,6 +91,11 @@ class Fill(unittest.TestCase):
                 cooldown.write_text(raw)
                 self.assertEqual(s.refresh("flow",["A"])["errors"][0][-1],"invalid_cooldown")
             cooldown.unlink()
+            # The other half of the interrupted mirror still enforces its deadline.
+            self.assertEqual(s.refresh("flow",["A"])["errors"][0][-1],"cooldown")
+            clock=patch.object(s.time,"time",return_value=s.flow_limit()[0]+1)
+            clock.start()
+            self.addCleanup(clock.stop)
             data={"A":{day:record(1,1)}}
             main=s.merge_flow(data)[1]
             tiers=s.level_file(data,day)[1]
@@ -103,6 +110,82 @@ class Fill(unittest.TestCase):
                 self.assertEqual(s.refresh("flow",["A"])["errors"][0][-1],"invalid_cache")
                 self.assertEqual(pair.read_bytes(),before)
             mock.assert_not_called()
+
+    def test_backoff_is_shared_bounded_and_reset_only_by_usable_data(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(s,"STATE",Path(tmp)),\
+                patch.object(s.time,"time",return_value=1700000000.) as clock,\
+                patch.object(s,"request",return_value={"error":"Push2RateLimitError"}) as request:
+            day="2025-01-02"
+            data={"A":{day:record(1,1)},"B":{}}
+            original=s.STATE/"supplement-flows.csv"
+            original.write_text(s.merge_flow(data)[1])
+            (s.STATE/"supplement-flow-levels.csv").write_text(s.level_file(data,day)[1])
+            before=original.read_bytes()
+            for index,hours in enumerate((1,2,4,8,16,24,24),1):
+                meta=s.refresh("fill",["A","B"])
+                self.assertEqual(request.call_count,index)
+                self.assertEqual(request.call_args.args[1],"B")
+                level=min(index,6)
+                self.assertEqual(meta["backoff_level"],level)
+                boundary=clock.return_value+hours*3600
+                self.assertEqual(s.flow_limit(),(boundary,level))
+                last=meta["last_requested"]
+                clock.return_value=boundary-1
+                for mode in ("flow","fill"):
+                    blocked=s.refresh(mode,["A","B"])
+                    self.assertEqual(blocked["attempts"],0)
+                    self.assertEqual(blocked["errors"],[["eastmoney","cooldown"]])
+                    self.assertEqual(request.call_count,index)
+                    status=json.loads((s.STATE/"supplement-flow-status.json").read_text())
+                    self.assertEqual((status["last_requested"],status["backoff_level"]),(last,level))
+                    self.assertEqual(original.read_bytes(),before)
+                clock.return_value=boundary
+            request.return_value={"2024-12-31":record(2,1)}
+            self.assertEqual(s.refresh("fill",["A","B"])["errors"][0][-1],"missing_target_date")
+            self.assertEqual(s.flow_limit()[1],6)
+            request.return_value={day:record(2,2)}
+            result=s.refresh("fill",["A","B"])
+            self.assertEqual(result["flow"]["net_cells"],8)
+            self.assertEqual(s.flow_limit(),(0,0))
+            self.assertEqual(s.refresh("fill",["A","B"])["attempts"],0)
+            self.assertEqual(request.call_count,9)
+
+    def test_old_and_new_limit_files_preserve_stricter_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(s,"STATE",Path(tmp)),\
+                patch.object(s.time,"time",return_value=1700000000.) as clock,patch.object(s,"request") as request:
+            until=clock.return_value+3600
+            (s.STATE/"eastmoney.cooldown").write_text(str(until))
+            self.assertEqual(s.flow_limit(),(until,0))
+            stamp=s.dt.datetime.fromtimestamp(clock.return_value,s.SH).isoformat()
+            (s.STATE/"supplement-flow-status.json").write_text(json.dumps(
+                dict(last_requested=stamp,issues=["Push2RateLimitError"])))
+            self.assertEqual(s.flow_limit(),(until,1))
+            self.assertEqual(s.refresh("flow",["A"])["attempts"],0)
+            self.assertEqual(s.flow_limit(),(until,1))
+            extra=s.STATE/"eastmoney-backoff.json"
+            extra.write_text(json.dumps(dict(backoff_level=2,until=until+1)))
+            self.assertEqual(s.flow_limit(),(until+1,2))
+            (s.STATE/"eastmoney.cooldown").write_text(str(until+2))
+            self.assertEqual(s.flow_limit(),(until+2,2))
+            for item in (None,{"backoff_level":True,"until":1},{"backoff_level":1,"until":0},
+                         {"backoff_level":7,"until":2},{"backoff_level":1,"until":"bad"},
+                         {"backoff_level":1,"until":float("nan")}):
+                extra.write_text(json.dumps(item))
+                self.assertEqual(s.refresh("flow",["A"])["errors"],[["eastmoney","invalid_cooldown"]])
+            extra.unlink()
+            extra.symlink_to(s.STATE/"nonexistent")
+            self.assertEqual(s.refresh("flow",["A"])["attempts"],0)
+            request.assert_not_called()
+
+    def test_partial_progress_does_not_cancel_a_rate_limit(self):
+        day="2025-01-02"
+        with tempfile.TemporaryDirectory() as tmp,patch.object(s,"STATE",Path(tmp)),\
+                patch.object(s.time,"time",return_value=1700000000.),patch.object(s.time,"sleep"),\
+                patch.object(s,"request",side_effect=[{day:record(0,0)},{"error":"Push2RateLimitError"}]):
+            s.save_limit(1699999990.,2)
+            result=s.refresh("flow",["A","B"])
+            self.assertEqual(result["flow"]["covered"],1)
+            self.assertEqual(s.flow_limit(),(1700000000+4*3600,3))
 
     def test_no_target_no_request(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(s,"STATE",Path(tmp)),patch.object(s,"request") as mock:

@@ -419,21 +419,70 @@ def fill_missing(series,day,fetched,errors=None):
     return filled
 
 
+# One provider-wide limit across ordinary refresh and missing-only fills.
+# The numeric file stays readable by older Rust clients. On an interrupted
+# write honor the later deadline; never use a diagnostic refresh to reset it.
+BACKOFF_HOURS=(1,2,4,8,16,24)
+
+
+def flow_limit():
+    epoch=STATE/"eastmoney.cooldown"
+    history=STATE/"eastmoney-backoff.json"
+    deadline=0.
+    if epoch.exists() or epoch.is_symlink():
+        if epoch.is_symlink() or not epoch.is_file() or epoch.stat().st_size>64:
+            raise ValueError("invalid numeric cooldown")
+        deadline=float(epoch.read_text())
+        if not math.isfinite(deadline) or deadline<0:
+            raise ValueError("invalid deadline")
+        dt.datetime.fromtimestamp(deadline,SH)
+    if not (history.exists() or history.is_symlink()):
+        # Old clients recorded at most one observable limit. Never reconstruct
+        # an earlier streak from a persisted deadline alone.
+        status=STATE/"supplement-flow-status.json"
+        try:
+            if deadline and status.is_file() and not status.is_symlink() and status.stat().st_size<=65536:
+                prior=json.loads(status.read_text())
+                requested=dt.datetime.fromisoformat(prior["last_requested"])
+                limited=("Push2RateLimitError" in prior["issues"] or
+                         ("cooldown" in prior["issues"] and prior.get("backoff_level")==1))
+                if (requested.tzinfo and limited and 3600<=deadline-requested.timestamp()<=3660):
+                    return deadline,1
+        except (KeyError,ValueError,TypeError,OverflowError,OSError,RecursionError):
+            pass
+        return deadline,0
+    if history.is_symlink() or not history.is_file() or history.stat().st_size>1024:
+        raise ValueError("invalid cooldown state")
+    value=json.loads(history.read_text())
+    if not isinstance(value,dict) or set(value)!={"backoff_level","until"}:
+        raise ValueError("invalid cooldown state")
+    streak,until=value["backoff_level"],value["until"]
+    if (type(streak) is not int or not 0<=streak<=len(BACKOFF_HOURS)
+            or type(until) not in (int,float) or not math.isfinite(until) or until<0
+            or (streak and not until)):
+        raise ValueError("invalid cooldown state")
+    dt.datetime.fromtimestamp(until,SH)
+    return max(deadline,until),streak
+
+
+def save_limit(until,streak):
+    # A stricter restriction is persisted before updating the compatibility mirror.
+    atomic(STATE/"eastmoney-backoff.json",json.dumps(dict(until=until,backoff_level=streak)))
+    atomic(STATE/"eastmoney.cooldown",str(until))
+
+
 def fetch_flow(mode,symbols,exclusive_end,meta):
     meta["attempts"]=0
-    block=STATE/"eastmoney.cooldown"
-    if block.exists() or block.is_symlink():
-        try:
-            if block.is_symlink() or not block.is_file() or block.stat().st_size>64:raise ValueError()
-            boundary=float(block.read_text())
-            if not math.isfinite(boundary) or boundary<0:raise ValueError()
-            if boundary>time.time():
-                meta["cooldown_until"]=dt.datetime.fromtimestamp(boundary,SH).isoformat()
-                meta["errors"].append(["eastmoney","cooldown"])
-                return
-        except (ValueError,OSError,OverflowError):
-            meta["errors"].append(["eastmoney","invalid_cooldown"])
-            return
+    try:
+        boundary,streak=flow_limit()
+    except (ValueError,OSError,OverflowError,RecursionError):
+        meta["errors"].append(["eastmoney","invalid_cooldown"])
+        return
+    meta["backoff_level"]=streak
+    if boundary>time.time():
+        meta["cooldown_until"]=dt.datetime.fromtimestamp(boundary,SH).isoformat()
+        meta["errors"].append(["eastmoney","cooldown"])
+        return
     try:
         existing,previous=read_flows(symbols)
     except (KeyError,ValueError,TypeError,OSError,csv.Error):
@@ -459,8 +508,12 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
             error=value.get("error","empty") if value else "empty"
             meta["errors"].append([name,"eastmoney",error])
             if error in ("Push2RateLimitError","timeout","unavailable","ConnectionError"):
-                until=time.time()+3600
-                atomic(block,str(until))
+                if error=="Push2RateLimitError":
+                    streak=min(streak+1,len(BACKOFF_HOURS))
+                hours=BACKOFF_HOURS[streak-1] if streak else 1
+                until=time.time()+hours*3600
+                save_limit(until,streak)
+                meta["backoff_level"]=streak
                 meta["cooldown_until"]=dt.datetime.fromtimestamp(until,SH).isoformat()
                 break
         elif mode=="fill" and previous not in value:
@@ -485,7 +538,13 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
     coverage=sum(day in h for h in merged.values())
     meta["flow"]=dict(day=day,covered=coverage,total=len(symbols),net_cells=count,
                       expected_cells=len(symbols)*len(TIERS),changed=changed)
-    if not changed:return
+    def reset_limit():
+        if meta["attempts"] and not any("eastmoney" in e for e in meta["errors"]) and boundary:
+            save_limit(0,0)
+            meta["backoff_level"]=0
+    if not changed:
+        reset_limit()
+        return
     # An atomic canonical pair is the source of truth. CSVs remain compatible with old clients.
     path=STATE/"supplement-flows.csv"
     tiers=STATE/"supplement-flow-levels.csv"
@@ -507,6 +566,7 @@ def fetch_flow(mode,symbols,exclusive_end,meta):
     if count:atomic(tiers,details)
     elif tiers.exists():tiers.unlink()
     atomic(path,text)
+    reset_limit()
 
 
 def refresh(mode,symbols):
@@ -532,6 +592,7 @@ def refresh(mode,symbols):
             except (OSError,ValueError,TypeError,AttributeError):pass
         status={"checked":meta["checked"],"latest_allowed":meta["latest_allowed"],
             "attempts":meta["attempts"],"last_requested":requested,
+            "backoff_level":meta.get("backoff_level"),"cooldown_until":meta.get("cooldown_until"),
             "close_verified":closed,"close_evidence":close,"result":meta.get("flow"),
             "issues":[e[-1] for e in meta["errors"] if "eastmoney" in e]}
         atomic(path,json.dumps(status))

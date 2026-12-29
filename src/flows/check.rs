@@ -78,6 +78,9 @@ fn inventory(c: &Config, group: &V, kind: Format, label: &str, details: bool) ->
     let mut line = json!({"kind":label,"state":if complete{"complete"}else{"partial"},
         "basis":note,"asof":group["asof"],"age_seconds":group["age_seconds"],"fields":fields,
         "unit":"CNY","refresh":group["refresh"],"retry_after":group["retry_after"]});
+    if kind == Format::Supplement {
+        line["backoff_level"] = group["backoff_level"].clone();
+    }
     if details {
         line["gaps"] = json!(gaps);
         line["source"] = group["source"].clone();
