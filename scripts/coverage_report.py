@@ -125,8 +125,8 @@ def hourly_evidence(samples,runs,cycle_times,anchor,expected):
     return hours
 
 
-def report(log, *, recovery=False, hourly=False):
-    samples, bad = points(log)
+def report(log, *, recovery=False, hourly=False, observations=None):
+    samples, bad = points(log) if observations is None else observations
     if not samples:
         return dict(samples=0, malformed=bad, verdict="pending")
     if recovery:

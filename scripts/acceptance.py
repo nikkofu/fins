@@ -12,6 +12,7 @@ import time
 from coverage_report import DAY, SH, points, report
 from prepare_checks import digest, verified
 from usage_window import report_usage
+import gap_report
 
 ROOT=Path(__file__).resolve().parents[1]
 LABELS={"pass":"通过","wait":"等待","review":"复核","partial":"部分","unavailable":"未知"}
@@ -80,7 +81,7 @@ def window_name(state,requested):
     return name
 
 
-def assess(root,requested=None,now=None,*,hourly=False):
+def assess(root,requested=None,now=None,*,hourly=False,gaps=False,sleep_events=False):
     state=root/"state"
     name=window_name(state,requested)
     now=time.time() if now is None else now
@@ -100,7 +101,9 @@ def assess(root,requested=None,now=None,*,hourly=False):
     if last<start:raise ValueError("clock reversal")
     for related in state.glob("????????-health.jsonl"):
         if related.is_symlink() or not related.is_file():raise ValueError("unexpected health file")
-    summary=report(path,hourly=hourly)
+    summary=report(path,hourly=hourly,observations=(samples,bad))
+    if gaps or sleep_events:
+        result["gaps"]=gap_report.details(samples,include_sleep=sleep_events)
     if hourly:
         result["hours"]=summary["hours"]
         if "closing_probe" in summary:result["closing_probe"]=summary["closing_probe"]
@@ -221,6 +224,7 @@ def render(r):
         if closing:=r.get("closing_probe"):
             online="在线" if closing["online"] else "离线"
             print(f"结束探测单列   {online}   距原定终点 {closing['lag_s']} 秒   不补计分钟")
+    if "gaps" in r:gap_report.render(r["gaps"])
     for action in r["actions"]:print("· "+action)
     print("只判断指定运行窗口。数据授权、交易研究和最终发布须另行审核。")
 
@@ -230,8 +234,10 @@ def main():
     parser.add_argument("window",nargs="?")
     parser.add_argument("--json",action="store_true")
     parser.add_argument("--hours",action="store_true",help="逐小时查看采集质量和内存")
+    parser.add_argument("--gaps",action="store_true",help="列出漏采区间和两端供电状态")
+    parser.add_argument("--sleep-events",action="store_true",help="本机只读关联 macOS 睡眠与唤醒记录，含 --gaps")
     args=parser.parse_args()
-    try:r=assess(ROOT,args.window,hourly=args.hours)
+    try:r=assess(ROOT,args.window,hourly=args.hours,gaps=args.gaps,sleep_events=args.sleep_events)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         r=dict(status="review",candidate_covered=False,gates={},actions=["窗口记录缺失、无效或不可读，请核对窗口名与本机原始文件"])
     if args.json:print(json.dumps(r,ensure_ascii=False,indent=2,allow_nan=False))

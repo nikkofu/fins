@@ -45,6 +45,8 @@ python3 scripts/session.py status
 ```bash
 ./start.sh acceptance
 ./start.sh acceptance --hours
+./start.sh acceptance --gaps
+./start.sh acceptance --sleep-events
 ./start.sh acceptance sample01 --json
 ```
 
@@ -171,6 +173,12 @@ pending 表示未满 24 小时，review 表示覆盖或运行指标需要复核�
 ### 如何判读恢复
 
 `acceptance` 中真实采集的异常段从第一次失败或降级的结束记录开始，到后续首次成功且明确未降级的结束记录为止。中间多次失败算同一段。跨进程恢复会在报告 recovery.changed_process 单列。未出现完全成功记录时仍为未见恢复。恢复间隔衡量两条观测之间的距离，不表示精确断网时长。已恢复的异常仍保留在失败与降级统计，不能抵消任何缺口。终端的“回归失败”专指 Chrome 或隔离模型调度检查，不代表全部行情请求正常。
+
+### 定位未采样的时间
+
+`./start.sh acceptance --gaps` 列出出现缺失分钟或相隔超过 120 秒的两次探测。以首样本时刻为基准，每个 60 秒区间最多计一次。JSON 的 first_missing 和 end_exclusive 表示缺失区间，左端计入，右端不计入。结束探测晚到也不会扩大 1440 分钟的分母。时钟倒退时暂停定位。两端供电状态是当时的瞬时读数。
+
+`--sleep-events` 包含上述明细，另在本机通过 `/usr/bin/pmset -g log` 只读查询系统记录，仅将时间、供电与固定类型用于相邻探测间的关联。没有日志、权限不足或读取超时都不能解释为未休眠。不会写出原始系统日志，不修改电源策略，不影响运行状态判定，不加入公开报告。
 
 ### 如何判读独立窗口
 
