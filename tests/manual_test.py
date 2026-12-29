@@ -48,7 +48,7 @@ class Manual(unittest.TestCase):
             exe.write_text("#!/bin/sh\necho 'private diagnostic unauthorized' >&2\nexit 1\n")
             result=run()
             self.assertNotEqual(result.returncode,0)
-            self.assertIn("未授权",result.stderr)
+            self.assertIn("CLI 请求认证失败",result.stderr)
             report.unlink()
             report.symlink_to(root/".env")
             self.assertIn("普通文件",run().stderr)
