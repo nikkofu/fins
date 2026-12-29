@@ -63,19 +63,32 @@ pub(super) fn denied(s: &Settings, r: &Route, state: &V) -> Option<&'static str>
     None
 }
 
-pub(super) fn failure_pause(role: &str, r: &Route, state: &V, t: Time) -> Option<String> {
-    let policy = r.failure_cooldown?;
+fn route_matches(entry: &V, role: &str, r: &Route) -> bool {
+    let result = &entry["result"];
+    entry["role"] == role
+        && result["provider"] == r.provider
+        && result["model"] == r.model
+        && result["thinking"] == r.thinking
+}
+
+pub(super) struct Pause {
+    pub label: &'static str,
+    pub note: String,
+}
+
+pub(super) fn failure_pause(role: &str, r: &Route, state: &V, t: Time) -> Option<Pause> {
+    if r.failure_cooldown.is_none() && r.error_cooldown.is_none() {
+        return None;
+    }
     let mut failures = 0;
-    let mut deadline = None;
-    for entry in rows(&state["history"]).iter().rev() {
+    let mut latest = None;
+    let mut longest = None;
+    for entry in rows(&state["history"])
+        .iter()
+        .rev()
+        .filter(|e| route_matches(e, role, r))
+    {
         let result = &entry["result"];
-        if entry["role"] != role
-            || result["provider"] != r.provider
-            || result["model"] != r.model
-            || result["thinking"] != r.thinking
-        {
-            continue;
-        }
         if result["ok"] != false {
             break;
         }
@@ -83,11 +96,32 @@ pub(super) fn failure_pause(role: &str, r: &Route, state: &V, t: Time) -> Option
         if date(at) != date(t) {
             break;
         }
-        deadline.get_or_insert(at.checked_add_signed(Duration::seconds(policy.seconds))?);
+        latest.get_or_insert(at);
         failures += 1;
+        let special = r
+            .error_cooldown
+            .and_then(|p| match result["failure"].as_str() {
+                Some("auth") => p.auth.map(|s| ("认证冷却", s)),
+                Some("quota") => p.quota.map(|s| ("额度冷却", s)),
+                _ => None,
+            });
+        if let Some((label, seconds)) = special {
+            let end = at.checked_add_signed(Duration::seconds(seconds))?;
+            if longest.is_none_or(|(prior, _)| end > prior) {
+                longest = Some((end, label));
+            }
+        }
     }
-    let until = deadline?;
-    if failures < policy.after || t >= until {
+    if let Some(policy) = r.failure_cooldown
+        && failures >= policy.after
+    {
+        let end = latest?.checked_add_signed(Duration::seconds(policy.seconds))?;
+        if longest.is_none_or(|(prior, _)| end > prior) {
+            longest = Some((end, "连续失败冷却"));
+        }
+    }
+    let (until, label) = longest?;
+    if t >= until {
         return None;
     }
     let end = if date(until) != date(t) {
@@ -95,9 +129,54 @@ pub(super) fn failure_pause(role: &str, r: &Route, state: &V, t: Time) -> Option
     } else {
         until.format("%H:%M:%S").to_string()
     };
-    Some(format!(
-        "同路由连续失败 {failures} 次 · 暂停至 {end}，不占用新额度"
-    ))
+    Some(Pause {
+        label,
+        note: format!("同路由连续失败 {failures} 次 · {label}至 {end}，不占用新额度"),
+    })
+}
+
+// Print only known labels and counts. Never echo a name supplied by a CLI.
+fn route_summary(role: &str, r: &Route, state: &V) -> Vec<String> {
+    let mut counts = Map::<&'static str, usize>::new();
+    let (mut finished, mut failed, mut unknown, mut usable) = (0, 0, 0, 0);
+    for entry in rows(&state["history"])
+        .iter()
+        .filter(|e| route_matches(e, role, r))
+    {
+        let result = &entry["result"];
+        finished += 1;
+        if !result["usage"]["total"].is_u64() {
+            unknown += 1
+        }
+        if result["ok"] == false {
+            failed += 1;
+            let name = result["failure"]
+                .as_str()
+                .and_then(provider::describe)
+                .unwrap_or("未分类失败");
+            *counts.entry(name).or_default() += 1;
+        } else if result["ok"] == true
+            && result["superseded"] != true
+            && result["failure"].is_null()
+            && result["answer"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty())
+        {
+            usable += 1;
+        }
+    }
+    if finished == 0 {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "当日同路由   已结束 {finished}   可用 {usable}   失败 {failed}   缺回执 {unknown}"
+    )];
+    lines.extend(
+        counts
+            .into_iter()
+            .map(|(label, n)| format!("  {label}  {n} 次")),
+    );
+    lines
 }
 
 pub(crate) fn activity(a: &V) -> Option<String> {
@@ -117,7 +196,12 @@ pub(crate) fn activity(a: &V) -> Option<String> {
             .count()
     };
     let blocked = count(|s| s == "预算已用完");
-    let cooling = count(|s| matches!(s, "冷却中" | "新事件等待冷却" | "连续失败冷却"));
+    let cooling = count(|s| {
+        matches!(
+            s,
+            "冷却中" | "新事件等待冷却" | "连续失败冷却" | "认证冷却" | "额度冷却"
+        )
+    });
     let why = if budget == 0 {
         "已关闭自动调用".to_owned()
     } else if calls >= budget {
@@ -160,11 +244,8 @@ pub(crate) fn doctor() -> Result<()> {
         let recent = rows(&state["history"])
             .iter()
             .rev()
-            .filter(|v| v["role"] == *name)
-            .map(|v| &v["result"])
-            .find(|v| {
-                v["provider"] == r.provider && v["model"] == r.model && v["thinking"] == r.thinking
-            });
+            .find(|e| route_matches(e, name, r))
+            .map(|v| &v["result"]);
         let last = match recent {
             Some(v) if v["superseded"] == true => "已失效",
             Some(v) if v["ok"] == true => "已完成",
@@ -176,7 +257,7 @@ pub(crate) fn doctor() -> Result<()> {
         };
         let pause = failure_pause(name, r, &state, t);
         let before = denied(&s, r, &state)
-            .or(pause.as_deref())
+            .or_else(|| pause.as_ref().map(|p| p.label))
             .unwrap_or_else(|| {
                 if cached(&state["cache"][name], r, t.timestamp()) {
                     "冷却中"
@@ -193,6 +274,12 @@ pub(crate) fn doctor() -> Result<()> {
                 "未找到可执行文件"
             }
         );
+        for line in route_summary(name, r, &state) {
+            outln!("  {line}");
+        }
+        if let Some(pause) = pause {
+            outln!("  {}", pause.note);
+        }
         if r.cli.is_some() {
             outln!("  路径来源  角色指定的绝对路径");
         } else if candidates > 1 {
@@ -200,8 +287,12 @@ pub(crate) fn doctor() -> Result<()> {
         } else {
             outln!("  路径来源  PATH");
         }
-        if recent.is_some_and(|v| v["ok"] == false && v["failure"] == "auth") {
-            outln!("  该次请求认证失败。请分别核对登录方式、CLI 来源和后台环境。");
+        if rows(&state["history"]).iter().any(|e| {
+            route_matches(e, name, r)
+                && e["result"]["ok"] == false
+                && e["result"]["failure"] == "auth"
+        }) {
+            outln!("  当日有请求认证失败。请分别核对登录方式、CLI 来源和后台环境。");
         }
         outln!(
             "  TTL {} 秒   超时 {} 秒   提供方并发上限 {}   单次预留 {} Token",
@@ -271,4 +362,68 @@ fn failures_are_separated_by_day_role_and_route() {
             Some(FailureCooldown { after, seconds });
         assert!(validate(&s).is_err());
     }
+}
+
+#[test]
+fn category_pause_is_opt_in_and_uses_longest_unexpired_deadline() {
+    let mut s: Settings = toml::from_str(include_str!("../../agents.example.toml")).unwrap();
+    let mut r = s.agents["market"].clone();
+    let at: Time = "2026-12-29T11:10:00+08:00".parse().unwrap();
+    let outcome = |reason: &str, age: i64| {
+        json!({"role":"market","result":{"provider":"codex",
+        "thinking":"low","model":"","ok":false,"at":at.timestamp()-age,"failure":reason,
+        "answer":"PRIVATE","input":"PRIVATE"}})
+    };
+    let mut state = json!({"history":[outcome("auth",3700),outcome("quota",1)]});
+    let check = |r: &Route, v: &V, t| failure_pause("market", r, v, t).map(|p| p.label);
+    assert_eq!(check(&r, &state, at), None);
+    r.error_cooldown = Some(ErrorCooldown {
+        auth: Some(14400),
+        quota: Some(3600),
+    });
+    assert_eq!(check(&r, &state, at), Some("认证冷却"));
+    assert_eq!(check(&r, &state, at + Duration::seconds(10700)), None);
+    assert_eq!(check(&r, &state, at + Duration::days(1)), None);
+    r.failure_cooldown = Some(FailureCooldown {
+        after: 2,
+        seconds: 18000,
+    });
+    assert_eq!(check(&r, &state, at), Some("连续失败冷却"));
+    r.failure_cooldown = None;
+    r.error_cooldown = Some(ErrorCooldown {
+        auth: None,
+        quota: Some(3600),
+    });
+    assert_eq!(check(&r, &state, at), Some("额度冷却"));
+    state["history"][1]["result"]["thinking"] = json!("high");
+    assert_eq!(check(&r, &state, at), None);
+    state["history"][1] = outcome("quota", 1);
+    let mut success = outcome("quota", 0);
+    success["result"]["ok"] = json!(true);
+    success["result"]["failure"] = V::Null;
+    state["history"].as_array_mut().unwrap().push(success);
+    assert_eq!(check(&r, &state, at), None);
+    for seconds in [None, Some(0), Some(r.ttl - 1), Some(86401)] {
+        s.agents.get_mut("market").unwrap().error_cooldown = Some(ErrorCooldown {
+            auth: seconds,
+            quota: None,
+        });
+        assert!(validate(&s).is_err());
+    }
+}
+
+#[test]
+fn daily_diagnostics_distinguish_failures_without_printing_text() {
+    let s: Settings = toml::from_str(include_str!("../../agents.example.toml")).unwrap();
+    let r = &s.agents["market"];
+    let entry = |code: &str| {
+        json!({"role":"market","result":{"provider":"codex","model":"",
+        "thinking":"low","ok":false,"failure":code,"input":"PRIVATE","answer":"PRIVATE"}})
+    };
+    let mut data = json!({"history":[entry("quota"),entry("auth"),entry("quota"),entry("PRIVATE"),entry("timeout")]});
+    data["history"][4]["role"] = json!("news");
+    let report = route_summary("market", r, &data).join(" ");
+    assert!(report.contains("CLI 请求认证失败  1 次") && report.contains("订阅和预算  2 次"));
+    assert!(report.contains("未分类失败  1 次") && report.contains("缺回执 4"));
+    assert!(!report.contains("PRIVATE") && !report.contains("超时"));
 }

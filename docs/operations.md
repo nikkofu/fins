@@ -93,6 +93,8 @@ python3 scripts/load_check.py --rounds 1000 --symbols 20
 
 ## 固定服务版本和重新验收
 
+验收期间保持受测服务及本目录 `target/release/fins` 不变。改动源码后在本目录直接运行 `cargo build --release` 会替换本机客户端，可能使 `candidate_covered` 无法匹配受测版本。仅需开发验证时用 `./start.sh verify`，它在独立目录中构建。需要单独测试新客户端时，可先执行 `build_dir=$(mktemp -d)`，再运行 `cargo build --release --locked --offline --target-dir "$build_dir"`。请在独立测试工作区中使用 `"$build_dir/release/fins"`。运行 `./start.sh version` 与 `./start.sh status` 可分别核对客户端和服务。
+
 **默认只在本机记录。** 仅当你明确希望向公开仓库 nikkofu/fins 的 #10 和 #7 发布运行汇总时，才在启动命令末尾加 `--sync`。该选项使用本机登录的 gh。已有会话的选项不会因升级代码而更改。`status` 的 sync 为 null 时，旧会话未记录发布选项或没有会话，不能据此断定不会发布。
 
 在可信、已提交的工作树中执行。启动前先检查 `python3 scripts/session.py status`，若已有会话请先核对运行状态。已存在的服务不会自动升级。

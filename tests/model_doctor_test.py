@@ -55,6 +55,20 @@ class Models(unittest.TestCase):
             cli.chmod(0o600)
             self.assertIn("未找到可执行文件",inspect())
             self.assertEqual(file.read_bytes(),original)
+            entry.update(failure="auth")
+            second=dict(entry,call_id="2",failure="quota")
+            third=dict(entry,call_id="3",failure="quota")
+            file.write_text(json.dumps(dict(calls=3,reserved=48000,history=[dict(role="sentiment",result=r)
+                         for r in (entry,second,third)],cache=dict(sentiment=third))))
+            (root/"agents.toml").write_text(cfg.replace("# error_cooldown =","error_cooldown ="))
+            before=file.read_bytes()
+            result=inspect()
+            self.assertIn("已用完",result)
+            self.assertIn("CLI 请求认证失败  1 次",result)
+            self.assertIn("订阅和预算  2 次",result)
+            self.assertIn("缺回执 3",result)
+            self.assertIn("额度冷却",result)
+            self.assertEqual(file.read_bytes(),before)
 
 
     def test_distinct_executables_never_run_or_expose_paths(self):

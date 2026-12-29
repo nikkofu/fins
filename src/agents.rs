@@ -34,6 +34,17 @@ struct Route {
     reserve_tokens: Option<u64>,
     #[serde(default)]
     failure_cooldown: Option<FailureCooldown>,
+    #[serde(default)]
+    error_cooldown: Option<ErrorCooldown>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct ErrorCooldown {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota: Option<i64>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy)]
@@ -86,6 +97,7 @@ fn settings(legacy: bool) -> Result<Settings> {
                 timeout: 90,
                 reserve_tokens: None,
                 failure_cooldown: None,
+                error_cooldown: None,
             },
         );
     }
@@ -99,6 +111,9 @@ fn routes(s: &Settings) -> V {
             out[role] = json!({"provider":r.provider,"model":r.model,"thinking":r.thinking,"ttl":r.ttl,"timeout":r.timeout});
             if let Some(policy) = r.failure_cooldown {
                 out[role]["failure_cooldown"] = json!(policy);
+            }
+            if let Some(policy) = r.error_cooldown {
+                out[role]["error_cooldown"] = json!(policy);
             }
             if let Some(reserve) = r.reserve_tokens {
                 out[role]["reserve_tokens"] = json!(reserve);
@@ -136,6 +151,13 @@ fn validate(s: &Settings) -> Result<()> {
             || !(1..=86400).contains(&r.ttl)
             || r.failure_cooldown.is_some_and(|p| {
                 !(1..=500).contains(&p.after) || !(r.ttl..=86400).contains(&p.seconds)
+            })
+            || r.error_cooldown.is_some_and(|p| {
+                (p.auth.is_none() && p.quota.is_none())
+                    || [p.auth, p.quota]
+                        .into_iter()
+                        .flatten()
+                        .any(|seconds| !(r.ttl..=86400).contains(&seconds))
             })
             || !matches!(
                 r.thinking.as_str(),
@@ -215,6 +237,7 @@ pub fn manual_review() -> Result<()> {
         timeout: 120,
         reserve_tokens: None,
         failure_cooldown: None,
+        error_cooldown: None,
     };
     let result = invoke("manual-review", &route, &report)
         .unwrap_or_else(|e| provider::Reply::from_error(&e.to_string()));
@@ -675,9 +698,9 @@ fn dispatch_at(
             row["ttl"] = json!(r.ttl);
             row["timeout"] = json!(r.timeout);
             row["reserve_tokens"] = json!(s.reservation(r));
-            if ready && let Some(reason) = health::failure_pause(name, r, &state, now()) {
-                row["status"] = json!("连续失败冷却");
-                row["reason"] = json!(reason);
+            if ready && let Some(pause) = health::failure_pause(name, r, &state, now()) {
+                row["status"] = json!(pause.label);
+                row["reason"] = json!(pause.note);
             } else if ready && sensitive && note.chars().count() > s.max_input_chars {
                 row["status"] = json!("依据超长，暂停推理");
             } else if ready {
@@ -775,9 +798,9 @@ fn dispatch_at(
             board["items"][i]["input"] = json!(note);
             let calls = state["calls"].as_u64().ok_or("用量记录损坏")?;
             let amount = s.cost_per_call.get(&r.provider).copied().unwrap_or(0);
-            if let Some(reason) = health::failure_pause(name, r, &state, now()) {
-                board["items"][i]["status"] = json!("连续失败冷却");
-                board["items"][i]["reason"] = json!(reason);
+            if let Some(pause) = health::failure_pause(name, r, &state, now()) {
+                board["items"][i]["status"] = json!(pause.label);
+                board["items"][i]["reason"] = json!(pause.note);
                 continue;
             }
             if let Some(reason) = health::denied(s, r, &state) {
@@ -1295,6 +1318,20 @@ exit 1
         assert_eq!(paused["items"][5]["status"], "连续失败冷却");
         assert_eq!(paused["calls"], 1);
         assert_eq!(fs::read(&ledger_path).unwrap(), before);
+        // A single authentication failure can explicitly pause this route
+        // without modifying either existing budget or prior failure receipts.
+        let sentiment = s.agents.get_mut("sentiment").unwrap();
+        sentiment.failure_cooldown = None;
+        sentiment.error_cooldown = Some(ErrorCooldown {
+            auth: Some(14400),
+            quota: None,
+        });
+        dispatch(&s, &d, &display).unwrap();
+        let gate = history.borrow().last().unwrap().clone();
+        assert_eq!(gate["items"][5]["status"], "认证冷却");
+        assert_eq!(gate["calls"], 1);
+        assert_eq!(fs::read(&ledger_path).unwrap(), before);
+        s.agents.get_mut("sentiment").unwrap().error_cooldown = None;
         // A damaged daily journal stays untouched. No board or worker is launched.
         let mut damaged: V = serde_json::from_str(&ledger).unwrap();
         damaged["tokens"] = json!(0);
