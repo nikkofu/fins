@@ -94,6 +94,237 @@ fn indicators(bars: &[Candle]) -> String {
     }
     out
 }
+const PANELS: [&str; 5] = ["关闭", "MACD", "KDJ9", "RSI14", "ATR14"];
+const LABELS: [&str; 12] = [
+    "MA5", "MA20", "EMA12", "EMA26", "BOLL↑", "BOLL↓", "DIF", "DEA", "柱", "RSI14", "ATR14", "",
+];
+const BLUE: Color = Color::Rgb {
+    r: 105,
+    g: 184,
+    b: 237,
+};
+const PINK: Color = Color::Rgb {
+    r: 235,
+    g: 146,
+    b: 242,
+};
+const PURPLE: Color = Color::Rgb {
+    r: 171,
+    g: 155,
+    b: 255,
+};
+type Study = [Option<f64>; 14];
+fn studies(bars: &[Candle]) -> Vec<Study> {
+    let mut out = Vec::with_capacity(bars.len());
+    let (mut fast, mut slow, mut dea, mut up, mut down, mut atr, mut k, mut d) =
+        (0., 0., 0., 0., 0., 0., 50., 50.);
+    for (i, b) in bars.iter().enumerate() {
+        let mut row = [None; 14];
+        let c = b.close;
+        if i == 0 {
+            fast = c;
+            slow = c;
+        } else {
+            fast += (c - fast) * 2. / 13.;
+            slow += (c - slow) * 2. / 27.;
+        }
+        let dif = fast - slow;
+        dea += (dif - dea) * 0.2;
+        row[2] = Some(fast);
+        row[3] = Some(slow);
+        row[6] = Some(dif);
+        row[7] = Some(dea);
+        row[8] = Some(2. * (dif - dea));
+        if i >= 4 {
+            row[0] = Some(bars[i - 4..=i].iter().map(|x| x.close).sum::<f64>() / 5.);
+        }
+        if i >= 19 {
+            let win = &bars[i - 19..=i];
+            let avg = win.iter().map(|x| x.close).sum::<f64>() / 20.;
+            let span = 2. * (win.iter().map(|x| (x.close - avg).powi(2)).sum::<f64>() / 20.).sqrt();
+            row[1] = Some(avg);
+            row[4] = Some(avg + span);
+            row[5] = Some(avg - span);
+        }
+        if i >= 8 {
+            let win = &bars[i - 8..=i];
+            let hi = win.iter().map(|x| x.high).fold(b.high, f64::max);
+            let lo = win.iter().map(|x| x.low).fold(b.low, f64::min);
+            let rsv = if hi == lo {
+                50.
+            } else {
+                100. * (c - lo) / (hi - lo)
+            };
+            k = (2. * k + rsv) / 3.;
+            d = (2. * d + k) / 3.;
+            row[11] = Some(k);
+            row[12] = Some(d);
+            row[13] = Some(3. * k - 2. * d);
+        }
+        let prev = bars[i.saturating_sub(1)].close;
+        let tr = b.high.max(prev) - b.low.min(prev);
+        atr = if i < 14 {
+            atr + tr / 14.
+        } else {
+            (atr * 13. + tr) / 14.
+        };
+        if i >= 13 {
+            row[10] = Some(atr);
+        }
+        let change = c - prev;
+        if i > 14 {
+            up *= 13. / 14.;
+            down *= 13. / 14.;
+        }
+        up += change.max(0.) / 14.;
+        down += (-change).max(0.) / 14.;
+        if i >= 14 {
+            row[9] = Some(if up + down == 0. {
+                50.
+            } else {
+                100. * up / (up + down)
+            });
+        }
+        out.push(row);
+    }
+    out
+}
+fn fields(panel: usize) -> &'static [usize] {
+    match panel {
+        1 => &[6, 7, 8],
+        2 => &[11, 12, 13],
+        3 => &[9],
+        4 => &[10],
+        _ => &[],
+    }
+}
+fn ink(field: usize) -> Color {
+    match field {
+        0 | 6 | 11 => GOLD,
+        1 | 7 | 12 => PURPLE,
+        2 | 9 | 10 => BLUE,
+        3 | 13 => PINK,
+        _ => TEAL,
+    }
+}
+fn legend(row: &Study, keys: &[usize]) -> Line {
+    keys.iter()
+        .map(|&i| {
+            let name = match i {
+                11 => "K",
+                12 => "D",
+                13 => "J",
+                _ => LABELS[i],
+            };
+            (
+                ink(i),
+                format!(
+                    "{name} {}  ",
+                    row[i]
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".into())
+                ),
+            )
+        })
+        .collect()
+}
+pub(super) fn overview(app: &App, series: &V) -> Vec<String> {
+    if app.overlays == 0 && app.oscillator == 0 {
+        return vec![];
+    }
+    let Some(bars) = candles(series) else {
+        return vec![];
+    };
+    let studies = studies(&bars);
+    let Some(row) = studies.last() else {
+        return vec![];
+    };
+    let mut lines = vec![];
+    for keys in [
+        overlay_keys(app.overlays).as_slice(),
+        fields(app.oscillator),
+    ] {
+        if !keys.is_empty() {
+            lines.push(legend(row, keys).into_iter().map(|(_, s)| s).collect())
+        }
+    }
+    lines
+}
+fn overlay_keys(mask: u8) -> Vec<usize> {
+    (0..6)
+        .filter(|i| mask & (1 << (i / 2)) != 0 || (*i == 1 && mask & 4 != 0))
+        .collect()
+}
+fn layer(
+    cells: &mut [(Color, char)],
+    values: &[Study],
+    keys: &[usize],
+    row: usize,
+    y: impl Fn(f64) -> usize,
+) {
+    let w = cells.len();
+    for &key in keys {
+        let mut last = None;
+        for (i, s) in values.iter().enumerate() {
+            let Some(value) = s[key] else {
+                last = None;
+                continue;
+            };
+            let x = if values.len() == 1 {
+                w / 2
+            } else {
+                i * (w - 1) / (values.len() - 1)
+            };
+            if key == 8 {
+                if (y(0.).min(y(value))..=y(0.).max(y(value))).contains(&row) {
+                    cells[x] = (if value >= 0. { RED } else { TEAL }, '▮');
+                }
+            } else {
+                let (px, pv) = last.unwrap_or((x, value));
+                for (j, cell) in cells.iter_mut().enumerate().take(x + 1).skip(px) {
+                    let v = pv + (value - pv) * (j - px) as f64 / (x - px).max(1) as f64;
+                    if y(v) == row {
+                        *cell = (ink(key), if j == x { '●' } else { '·' });
+                    }
+                }
+            }
+            last = Some((x, value));
+        }
+    }
+}
+fn panel(values: &[Study], focus: usize, w: usize, h: usize, kind: usize) -> Vec<Line> {
+    let keys = fields(kind);
+    let mut head = simple(TEAL, format!("{:<10} ", PANELS[kind]));
+    head.extend(legend(&values[focus], keys));
+    let mut result = vec![head];
+    let mut high = if matches!(kind, 2 | 3) { 100_f64 } else { 0. };
+    let mut low = 0_f64;
+    for v in values
+        .iter()
+        .flat_map(|s| keys.iter().filter_map(|&i| s[i]))
+    {
+        high = high.max(v);
+        low = low.min(v);
+    }
+    let y = |v: f64| {
+        (((high - v) / (high - low).max(1e-10) * (h - 1) as f64).round() as usize).min(h - 1)
+    };
+    for r in 0..h {
+        let mut cells = vec![(DIM, if r == y(0.) { '┄' } else { ' ' }); w];
+        let x = if values.len() == 1 {
+            w / 2
+        } else {
+            focus * (w - 1) / (values.len() - 1)
+        };
+        cells[x] = (GOLD, '┊');
+        layer(&mut cells, values, keys, r, y);
+        result.push(line(
+            format!("{:>9.2} ┤", high - (high - low) * r as f64 / (h - 1) as f64),
+            &cells,
+        ));
+    }
+    result
+}
 fn simple(color: Color, text: impl Into<String>) -> Line {
     vec![(color, text.into())]
 }
@@ -254,9 +485,53 @@ impl Inspection {
                 out.push(simple(TEAL, line));
             }
         }
+        let all = studies(&bars);
+        let study = &all[start..start + n];
+        let keys = overlay_keys(app.overlays);
+        if !keys.is_empty() && h >= out.len() + 8 {
+            let mut current = Line::new();
+            let mut used = 0;
+            for (color, text) in legend(&all[idx], &keys) {
+                if used + text.width() > w && !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                    used = 0;
+                }
+                used += text.width();
+                current.push((color, text));
+            }
+            if !current.is_empty() {
+                out.push(current);
+            }
+        }
         let volume_rows = if h >= 24 { 3 } else { 1 };
-        let height = h - out.len() - volume_rows - 3;
-        out.extend(plot(visible, idx - start, width, height, volume_rows));
+        out.truncate(h.saturating_sub(volume_rows + 6));
+        let mut height = h - out.len() - volume_rows - 3;
+        let sub = if app.oscillator == 0 {
+            0
+        } else {
+            height.saturating_sub(4).min(7)
+        };
+        if sub >= 3 {
+            height -= sub;
+        } else if app.oscillator != 0 && height > 2 {
+            out.push(simple(
+                GOLD,
+                format!("{} · 加高窗口看副图", PANELS[app.oscillator]),
+            ));
+            height -= 1;
+        }
+        out.extend(plot(
+            visible,
+            idx - start,
+            width,
+            height,
+            volume_rows,
+            study,
+            &keys,
+        ));
+        if sub >= 3 {
+            out.extend(panel(study, idx - start, width, sub - 1, app.oscillator));
+        }
         let first = visible[0].day.format("%m-%d");
         let last = visible[n - 1].day.format("%m-%d");
         let axis = if n == 1 {
@@ -268,10 +543,10 @@ impl Inspection {
         finish(
             out,
             h,
-            if w >= 72 {
-                "← → 逐日  Home 最早  End 跟随  +/- 缩放  m 指标  i 来源  Esc 返回  q 退出"
+            if w >= 86 {
+                "a 均线 e EMA b 布林 v 副图 c 清空 m 数值 i 来源 ← → 回看 +/- 缩放 q 退出"
             } else {
-                "← → 逐日  m 指标  Esc 返回"
+                "a/e/b 叠加 v 副图 c 清空 Esc 返回"
             },
         )
     }
@@ -282,6 +557,22 @@ impl App {
         if self.tab != 0 {
             return false;
         }
+        match key {
+            Key::Char('a') => self.overlays ^= 1,
+            Key::Char('e') => self.overlays ^= 2,
+            Key::Char('b') => self.overlays ^= 4,
+            Key::Char('v') => self.oscillator = (self.oscillator + 1) % PANELS.len(),
+            Key::Char('c') => {
+                self.overlays = 0;
+                self.oscillator = 0;
+                self.indicators = false;
+            }
+            _ => return self.navigate_chart(key),
+        }
+        self.scroll = 0;
+        true
+    }
+    fn navigate_chart(&mut self, key: Key) -> bool {
         if let Some(chart) = &mut self.chart {
             match key {
                 Key::Char('m') => self.indicators = !self.indicators,
@@ -309,13 +600,28 @@ impl App {
     }
 }
 
-fn plot(bars: &[Candle], focus: usize, w: usize, h: usize, volume: usize) -> Vec<Line> {
+fn plot(
+    bars: &[Candle],
+    focus: usize,
+    w: usize,
+    h: usize,
+    volume: usize,
+    study: &[Study],
+    keys: &[usize],
+) -> Vec<Line> {
     let mut high = bars
         .iter()
         .map(|b| b.high)
         .fold(f64::NEG_INFINITY, f64::max);
     let mut low = bars.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
     let max_vol = bars.iter().map(|b| b.volume).fold(0.0, f64::max);
+    for v in study
+        .iter()
+        .flat_map(|s| keys.iter().filter_map(|&key| s[key]))
+    {
+        high = high.max(v);
+        low = low.min(v);
+    }
     if high == low {
         let pad = (high * 0.01).max(0.01);
         high += pad;
@@ -353,6 +659,15 @@ fn plot(bars: &[Candle], focus: usize, w: usize, h: usize, volume: usize) -> Vec
                     .fill((color, body));
             } else {
                 cells[center] = (color, '│');
+            }
+        }
+        if !keys.is_empty() {
+            let mut overlay = vec![(DIM, ' '); w];
+            layer(&mut overlay, study, keys, r, y);
+            for (col, (color, mark)) in overlay.into_iter().enumerate() {
+                if mark != ' ' && !matches!(cells[col].1, '█' | '━') {
+                    cells[col] = (color, mark);
+                }
             }
         }
         let tick = if grid {
@@ -497,4 +812,11 @@ fn momentum_and_bands_follow_the_cursor() {
         "RSI14 100.0   BOLL20 下 -1.03 中 10.50 上 22.03"
     );
     assert!(indicators(&bars).contains("中 11.50"));
+    let data = studies(&bars);
+    assert_eq!(studies(&bars[..15]), data[..15]);
+    assert_eq!(data[14][9], Some(100.));
+    assert_eq!(data[0][6], Some(0.));
+    assert!(data[7][11].is_none() && data[8][11].is_some());
+    assert!((data[13][10].unwrap() - 29.).abs() < 1e-8);
+    assert_eq!(overlay_keys(7), vec![0, 1, 2, 3, 4, 5]);
 }

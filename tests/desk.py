@@ -38,6 +38,16 @@ function listTest(){
  const lineData=JSON.stringify(book.marks);assert(book.marks.length===1);
  $('#bands').click();$('#ema').click();
  const saved=end,zoom=count;
+ assert(ind[25].K>ind[25].D && ind[25].D>50 && ind[25].J>ind[25].K && ind[25].atr===3);
+ assert(ind[25].dif===0 && ind[25].dea===0 && ind[25].hist===0 && ind[25].slow===11);
+ assert(ind[7].K===undefined && ind[12].atr===null);
+ for(const name of ['MACD','KDJ9','RSI14','ATR14','关闭']){
+   $('#subchart').click();draw();
+   assert($('#subchart').textContent.includes(name)&&end===saved&&count===zoom);
+   assert($('#ohlc').textContent.includes('EMA26') && $('#ohlc').textContent.includes('BOLL上'));
+ }
+ $('#clearStudy').click();draw();assert(!$('#ohlc').textContent.includes('EMA26'));
+ $('#sma').click();draw();
  update(initial);draw();
  assert(JSON.stringify(book.marks)===lineData);
  $('#undo').click();assert(book.marks.length===0);

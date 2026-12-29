@@ -71,7 +71,7 @@ impl App {
                 "策略页 f 核对实验归档后的真实观察，r 重读，Esc 返回".into(),
                 "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
-                "行情页 Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
+                "行情与图表 a 均线 e EMA b 布林 v 副图 c 清空。Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
                 "图内用 Home 看最早记录，End 跟随最新，Esc 返回".into(),
                 "行情或日 K 中按 i 核对来源、覆盖与有效时间，再按 i 返回".into(),
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
@@ -117,7 +117,7 @@ impl App {
                 ));
                 p.head.push((
                     DIM,
-                    "代码             最新       涨跌幅       成交量（股）    Enter 日 K   i 来源"
+                    "代码             最新       涨跌幅       成交量（股）    Enter 日 K   i 来源   a/e/b 叠加   v 副图"
                         .into(),
                 ));
                 for q in rows(&d["quotes"]["item"]) {
@@ -208,6 +208,7 @@ impl App {
                             p.detail
                                 .push(format!("{reason} · 最近尝试 {}", val(&route["attempt"])));
                         }
+                        p.detail.extend(chart::overview(self, &d["bars"][&s]));
                         p.detail.extend(self.market_evidence(q, w));
                         p.detail.extend(rows(&d["notes"][&s]).iter().map(val));
                     }

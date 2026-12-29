@@ -28,10 +28,10 @@ details[open]{border-color:#39505d}#budget{line-height:1.8}
 </style>
 <header><strong><i></i>FINS</strong><span>沪深北 · 研究台</span><b id="sync"></b><small id="stamp"></small></header>
 <main><section><div class="row"><div><span id="symbol"></span><span id="price"></span>　<span id="pct"></span></div><div id="ranges"></div></div>
-<div id="tools"><button id="bands">BOLL 20</button><button id="ema">EMA 12</button><span class="divider"></span>
+<div id="tools"><button id="sma" class="on">MA 5/20</button><button id="bands">BOLL 20</button><button id="ema">EMA 12/26</button><button id="subchart">副图 · 关闭</button><button id="clearStudy">清除指标</button><span class="divider"></span>
 <button id="trend">趋势线</button><button id="level">水平线</button><button id="alarm">价格提醒</button><button id="undo">撤销</button><small id="hint">标注保存在本机浏览器</small></div>
 <div id="notices" role="status"></div><div id="ohlc"></div><canvas aria-label="日线与成交量"></canvas>
-<div class="row sub"><span>日 K · 不复权　<span style="color:#fac774">━ MA5</span>　<span style="color:#a99afa">━ MA20</span></span><span>滚轮缩放 · 拖动回看 · 双击复位</span></div></section>
+<div class="row sub"><span>日 K · 不复权　指标跟随光标</span><span>滚轮缩放 · 拖动回看 · 双击复位</span></div></section>
 <aside><h2>自选行情</h2><div id="watch"></div><hr>
 <h2 class="row">次日观察 <b id="next"></b></h2><p id="phase"></p><div id="status"></div><hr><h2>信号核验</h2><p style="white-space:pre-line" id="notes"></p><p class="sub" id="explain"></p><div id="flows"></div></aside>
 <section id="control"><h2 class="row">研究任务 <b id="summary">等待首次采集</b></h2>
@@ -117,7 +117,12 @@ function setTool(tool){
  request()
 }
 for(const id of ['trend','level','alarm'])$('#'+id).onclick=()=>setTool(mode===id?'':id);
-for(const id of ['bands','ema'])$('#'+id).onclick=()=>{$('#'+id).classList.toggle('on');request()};
+const panels=['关闭','MACD','KDJ9','RSI14','ATR14'];
+let panelIndex=0;
+function setPanel(n){panelIndex=n;txt('#subchart','副图 · '+panels[n]);$('#subchart').classList.toggle('on',n!==0);request()}
+$('#subchart').onclick=()=>setPanel((panelIndex+1)%panels.length);
+$('#clearStudy').onclick=()=>{for(const id of ['sma','ema','bands'])$('#'+id).classList.remove('on');setPanel(0)};
+for(const id of ['sma','bands','ema'])$('#'+id).onclick=()=>{$('#'+id).classList.toggle('on');request()};
 $('#undo').onclick=()=>{if(firstPoint){setTool('');return}if(!currentKey)return;book.marks.pop();persist(currentKey,book);setTool('');checkAlerts([],false)};
 addEventListener('keydown',e=>{if(e.key==='Escape')setTool('')});
 function annotate(point){
@@ -152,18 +157,29 @@ function checkAlerts(quotes,live){
  txt('#notices',alerts.slice(-4).join('　·　'))
 }
 function indicators(series){
- let ema,up=0,down=0;
+ let ema,slow,dea=0,K=50,D=50,atr=0,up=0,down=0;
  return series.map((b,k)=>{
  const close=b[4],diff=k?close-series[k-1][4]:0;
  ema=k?ema+(close-ema)*2/13:close;
  up=(k>14?up*13/14:up)+Math.max(diff,0)/14;
  down=(k>14?down*13/14:down)+Math.max(-diff,0)/14;
  const rsi=k<14?null:up+down===0?50:100*up/(up+down);
- if(k<19)return {ema,rsi};
+ slow=k?slow+(close-slow)*2/27:close;
+ const dif=ema-slow;dea+=(dif-dea)*.2;
+ const prev=k?series[k-1][4]:close,tr=Math.max(b[2],prev)-Math.min(b[3],prev);
+ atr=k<14?atr+tr/14:(atr*13+tr)/14;
+ const info={ema,slow,dif,dea,hist:2*(dif-dea),rsi,atr:k>=13?atr:null};
+ if(k>=4) info.ma5=series.slice(k-4,k+1).reduce((s,x)=>s+x[4],0)/5;
+ if(k>=8){
+ const win=series.slice(k-8,k+1),hi=Math.max(...win.map(x=>x[2])),lo=Math.min(...win.map(x=>x[3]));
+ K=(2*K+(hi===lo?50:100*(close-lo)/(hi-lo)))/3;D=(2*D+K)/3;
+ Object.assign(info,{K,D,J:3*K-2*D});
+ }
+ if(k<19)return info;
  const values=series.slice(k-19,k+1).map(b=>b[4]);
  const mean=values.reduce((a,b)=>a+b,0)/20;
  const width=2*Math.sqrt(values.reduce((a,b)=>a+(b-mean)**2,0)/20);
- return {ema,rsi,upper:mean+width,lower:mean-width}
+ return {...info,ma20:mean,upper:mean+width,lower:mean-width}
  })
 }
 let ind=[];
@@ -284,8 +300,11 @@ function draw(){
  if(C.width!==Math.round(w*r)||C.height!==Math.round(h*r)){C.width=Math.round(w*r);C.height=Math.round(h*r)}
  ctx.setTransform(r,0,0,r,0,0);ctx.clearRect(0,0,w,h);ctx.font='11px monospace';
  if(!bars.length){locate=null;txt('#ohlc','暂无日线，请更新 history');return}
- let start=Math.max(0,end-count),a=bars.slice(start,end),W=w-64,H=h*.72,step=W/a.length;
- const max=Math.max(...a.map(b=>b[2])),min=Math.min(...a.map(b=>b[3])),vol=Math.max(1,...a.map(b=>b[5]));
+ let start=Math.max(0,end-count),a=bars.slice(start,end),W=w-64,H=h*(panelIndex ? .53 : .72),step=W/a.length;
+ const seriesLines=[['ma5','sma','#fac774'],['ma20','sma','#a99afa'],['upper','bands','#69b8ed'],['lower','bands','#69b8ed'],['ema','ema','#e794ee'],['slow','ema','#65e5cc']].filter(([,id])=>$('#'+id).classList.contains('on'));
+ if($('#bands').classList.contains('on')&&!$('#sma').classList.contains('on'))seriesLines.push(['ma20','bands','#a99afa']);
+ const extra=ind.slice(start,end).flatMap(b=>seriesLines.map(([f])=>b[f])).filter(Number.isFinite);
+ const max=Math.max(...a.map(b=>b[2]),...extra),min=Math.min(...a.map(b=>b[3]),...extra),vol=Math.max(1,...a.map(b=>b[5]));
  locate=(px,py)=>{if(px<0||px>=W||py<12||py>H-12)return null;
  return {date:a[Math.floor(px/step)][0],price:+(max-(py-12)*(max-min)/(H-24)).toFixed(2)}};
  const x=i=>(i+.5)*step,y=p=>12+(max-p)*(H-24)/(max-min||1);
@@ -297,16 +316,10 @@ function draw(){
  let col=color(c-o),bw=Math.max(1,step*.65),left=x(i)-bw/2;
  if(i%gap===0){line(x(i),0,x(i),h-24,'#192332');label(time(t).slice(5,10),Math.max(0,x(i)-15),h-6)}
  line(x(i),y(lo),x(i),y(hi),col);ctx.fillStyle=col;ctx.fillRect(left,y(Math.max(o,c)),bw,Math.max(1,Math.abs(y(o)-y(c))));
- ctx.fillStyle=col+'88';ctx.fillRect(left,h-25,bw,-v/vol*h*.17)
+ ctx.fillStyle=col+'88';ctx.fillRect(left,panelIndex?h*.66:h-25,bw,-v/vol*h*(panelIndex ? .11:.17))
  });
- for(const n of [5,20]){
- ctx.beginPath();ctx.strokeStyle=n===5?'#fac774':'#a99afa';
- for(let i=0;i<a.length;i++){let k=start+i;if(k<n-1)continue;
- let sum=0;for(let j=0;j<n;j++)sum+=bars[k-j][4];ctx.lineTo(x(i),y(sum/n))}
- ctx.stroke()}
  ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);ctx.clip();
- for(const [field,id,col] of [['upper','bands','#69b8ed'],['lower','bands','#69b8ed'],['ema','ema','#e794ee']]){
- if(!$('#'+id).classList.contains('on'))continue;
+ for(const [field,id,col] of seriesLines){
  ctx.strokeStyle=col;ctx.beginPath();
  for(let i=0;i<a.length;i++){const value=ind[start+i][field];if(Number.isFinite(value))ctx.lineTo(x(i),y(value))}
  ctx.stroke()
@@ -321,7 +334,25 @@ function draw(){
  if(firstPoint){ctx.fillStyle='#8bf9da';ctx.beginPath();ctx.arc(px(firstPoint),y(firstPoint.price),4,0,2*Math.PI);ctx.fill();if(hover)line(px(firstPoint),y(firstPoint.price),hover.x,hover.y,'#8bf9da')}
  ctx.restore();
  let idx=hover?Math.max(0,Math.min(a.length-1,Math.floor(hover.x/step))):a.length-1;
- const [t,o,hi,lo,c,v]=a[idx];txt('#ohlc',time(t).slice(0,10)+'　开 '+fmt(o)+'　高 '+fmt(hi)+'　低 '+fmt(lo)+'　收 '+fmt(c)+'　量 '+v.toLocaleString()+'　RSI14 '+fmt(ind[start+idx].rsi));
+ const [t,o,hi,lo,c,v]=a[idx];txt('#ohlc',time(t).slice(0,10)+'　开 '+fmt(o)+'　高 '+fmt(hi)+'　低 '+fmt(lo)+'　收 '+fmt(c)+'　量 '+v.toLocaleString()+(panelIndex===3?'':'　RSI14 '+fmt(ind[start+idx].rsi)));
+ const point=ind[start+idx];
+ for(const [field,,col] of seriesLines)add($('#ohlc'),'span','　'+({ema:'EMA12',slow:'EMA26',upper:'BOLL上',lower:'BOLL下'}[field]||field.toUpperCase())+' '+fmt(point[field])).style.color=col;
+ if(panelIndex){
+ const fields=[[],['dif','dea','hist'],['K','D','J'],['rsi'],['atr']][panelIndex];
+ const values=ind.slice(start,end),nums=values.flatMap(b=>fields.map(f=>b[f])).filter(Number.isFinite);
+ const high=Math.max([2,3].includes(panelIndex)?100:0,...nums),low=Math.min(0,...nums);
+ const top=h*.71+10,bottom=h-28,py=v=>bottom-(v-low)*(bottom-top)/(high-low||1);
+ line(0,h*.68,W,h*.68,'#314158');line(0,py(0),W,py(0),'#314158');
+ label(panels[panelIndex],2,h*.71,'#76e2cd');label(fmt(high),W+6,top);label(fmt(low),W+6,bottom);
+ for(const f of [...fields].reverse()){
+ const colorLine=['#fac774','#a99afa','#76e2cd'][fields.indexOf(f)];
+ add($('#ohlc'),'span','　'+(f==='hist'?'柱':f.toUpperCase())+' '+fmt(point[f])).style.color=colorLine;
+ ctx.beginPath();ctx.strokeStyle=colorLine;
+ values.forEach((b,i)=>{if(!Number.isFinite(b[f]))return;
+ if(f==='hist'){ctx.fillStyle=color(b[f]);ctx.fillRect(x(i)-step*.26,py(0),step*.52,py(b[f])-py(0))}
+ else ctx.lineTo(x(i),py(b[f]))});ctx.stroke()
+ }
+ }
  if(hover){ctx.setLineDash([4,4]);line(x(idx),0,x(idx),h-22,'#90a2bc');line(0,hover.y,W,hover.y,'#90a2bc');ctx.setLineDash([])}
 }
 C.onwheel=e=>{e.preventDefault();count=Math.min(Math.max(20,bars.length),Math.max(20,Math.round(count*(e.deltaY>0?1.15:.87))));end=Math.min(bars.length,Math.max(end,count));request()};

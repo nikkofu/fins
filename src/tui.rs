@@ -296,6 +296,8 @@ struct App {
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
     indicators: bool,
+    overlays: u8,
+    oscillator: usize,
     sources: Option<String>,
     source_scroll: usize,
     previous: Vec<Line>,
