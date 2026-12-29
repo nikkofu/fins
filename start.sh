@@ -5,14 +5,25 @@ if [[ -n ${HOME:-} ]]; then
 fi
 umask 077
 cd "$(dirname "$0")"
+# 优先使用已满足 3.12+ 要求的 Python，避免环境里旧版 python3 排在前面时误判。
+python_cmd() {
+  local candidate
+  for candidate in python3 python3.14 python3.13 python3.12; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; raise SystemExit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  printf '%s\n' python3
+}
 if [[ ${1:-} == acceptance ]]; then
   shift
   unset FUYAO_API_KEY TUSHARE_TOKEN GH_TOKEN GITHUB_TOKEN
-  exec python3 -B scripts/acceptance.py "$@"
+  exec "$(python_cmd)" -B scripts/acceptance.py "$@"
 fi
 if [[ ${1:-} == verify ]]; then
   unset FUYAO_API_KEY
-  exec python3 scripts/verify.py
+  exec "$(python_cmd)" scripts/verify.py
 fi
 if [[ $# -eq 0 || ${1:-} == open ]]; then
   code=0

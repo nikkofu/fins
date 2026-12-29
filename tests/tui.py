@@ -68,8 +68,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert b"PRIVATE" not in seen
                 if all(term.encode() in seen for term in terms):return
         raise AssertionError(expected)
+    # 脱离调用方的控制终端，确保 crossterm 按测试伪终端尺寸渲染。
     proc=subprocess.Popen([binary,"usage","--offline"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
-                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"},start_new_session=True)
     try:
         check(None,"AI 用量")
         check(b"w",("七日用量","旧账本或明细不足","0/7 天"))
@@ -133,8 +134,9 @@ with tempfile.TemporaryDirectory() as tmp:
     master,slave=pty.openpty()
     before=termios.tcgetattr(slave)
     resize(118,26)
+    # 脱离调用方的控制终端，确保 crossterm 按测试伪终端尺寸渲染。
     proc=subprocess.Popen([binary,"tui"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
-                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"},start_new_session=True)
     try:
         check(None,"离线缓存")
         check(b"3","离线状态无法确认")
@@ -159,8 +161,9 @@ with tempfile.TemporaryDirectory() as tmp:
     master,slave=pty.openpty()
     before=termios.tcgetattr(slave)
     resize(138,32)
+    # 脱离调用方的控制终端，确保 crossterm 按测试伪终端尺寸渲染。
     proc=subprocess.Popen([binary,"tui","--demo"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
-                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
+                          env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"},start_new_session=True)
     try:
         check(None,("演示 · 合成数据","研究任务","推理中 0","快讯与热度","90.0%","反例  ·"))
         check(b"/SIM.C\r","1 / 3")

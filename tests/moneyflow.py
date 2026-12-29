@@ -45,7 +45,9 @@ with tempfile.TemporaryDirectory() as tmp:
     master,slave=pty.openpty()
     fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",26,160,0,0))
     original_terminal=termios.tcgetattr(slave)
-    p=subprocess.Popen([binary,"tui","flows","--offline"],cwd=root,env=env,stdin=slave,stdout=slave,stderr=slave)
+    # 脱离调用方的控制终端，确保 crossterm 按测试伪终端尺寸渲染。
+    p=subprocess.Popen([binary,"tui","flows","--offline"],cwd=root,env=env,stdin=slave,stdout=slave,stderr=slave,
+                       start_new_session=True)
     try:
         end=time.monotonic()+5
         output=b""

@@ -43,6 +43,28 @@ if [[ $1 == attach ]];then exit "$SIMULATED_STATUS";fi
                            env={"PATH":"/usr/bin:/bin"},timeout=5,check=True)
             self.assertEqual((d/"trace").read_text(),"usage none\n")
 
+    def test_python_fallback_for_verify_and_acceptance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            shutil.copy2(ROOT/"start.sh",d/"start.sh")
+            fake_bin=d/"bin"
+            fake_bin.mkdir()
+            # 模拟 PATH 中旧版 python3 在前、3.12 在后的环境。
+            old=fake_bin/"python3"
+            old.write_text("#!/bin/bash\nexit 1\n")
+            old.chmod(0o700)
+            new=fake_bin/"python3.12"
+            new.write_text("""#!/bin/bash
+if [[ ${1:-} == -c ]]; then exit 0; fi
+printf '%s|%s|%s|%s|%s\\n' "$*" "${FUYAO_API_KEY:-none}" "${TUSHARE_TOKEN:-none}" "${GH_TOKEN:-none}" "${GITHUB_TOKEN:-none}"
+""")
+            new.chmod(0o700)
+            env={"PATH":f"{fake_bin}:/usr/bin:/bin","FUYAO_API_KEY":"k","TUSHARE_TOKEN":"t","GH_TOKEN":"g","GITHUB_TOKEN":"h"}
+            verify=subprocess.check_output([d/"start.sh","verify"],cwd=d,env=env,timeout=5,text=True)
+            self.assertEqual(verify.strip(),"scripts/verify.py|none|t|g|h")
+            acc=subprocess.check_output([d/"start.sh","acceptance","win01"],cwd=d,env=env,timeout=5,text=True)
+            self.assertEqual(acc.strip(),"-B scripts/acceptance.py win01|none|none|none|none")
+
 
 if __name__=="__main__":
     unittest.main()
