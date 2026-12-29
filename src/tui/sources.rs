@@ -36,6 +36,9 @@ pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) 
     if at > t + Duration::seconds(10) {
         return (RED, "逐股时间异常");
     }
+    if p["quote_state"] == "awaiting_open" {
+        return (GOLD, "盘前快照无有效报价");
+    }
     if screen::valid_bar(row).is_none() {
         return (GOLD, "价格或成交量无效");
     }

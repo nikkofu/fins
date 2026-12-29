@@ -197,6 +197,16 @@ pub(crate) fn test_page(data: V, tab: usize) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+// Keep the original response intact for local workspace matching and audit.
+fn display_quote<'a>(data: &V, row: &'a V) -> std::borrow::Cow<'a, V> {
+    if data["plan"]["quote_state"] == "awaiting_open" {
+        std::borrow::Cow::Owned(
+            json!({"thscode":row["thscode"],"asof":row["asof"],"prev_price":row["prev_price"],"volume":row["volume"]}),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(row)
+    }
+}
 fn val(v: &V) -> String {
     match v {
         V::Null => "—".into(),

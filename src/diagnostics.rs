@@ -194,10 +194,23 @@ fn service_status(feed: &V, t: Time) -> Vec<String> {
         // Only use locally defined labels. A failed request can include an
         // arbitrary error message, which must not appear in a status report.
         match feed["status"].as_str() {
+            Some("盘前等待有效报价 · 保留资讯") => "盘前等待有效报价，已保留资讯",
             Some("日历未确认 · 暂停价格推理") => "日历未确认，暂停价格推理",
             Some("日线更新失败 · 使用缓存") => "日线更新失败，沿用缓存",
             Some("资讯或热榜缺失 · 数据不完整") => "资讯或热榜缺失",
             Some("市场统计失败 · 保留缓存") => "市场统计失败，沿用缓存",
+            Some(s) if s.starts_with("采集失败 · 没有有效行情 ·") => {
+                "本轮没有有效行情，仅显示缓存"
+            }
+            Some(s) if s.starts_with("采集失败 · 日额度耗尽 ·") => {
+                "日额度耗尽，仅显示缓存"
+            }
+            Some(s) if s.starts_with("采集失败 · 行情来源限流") => {
+                "来源限流，仅显示缓存"
+            }
+            Some(s) if s.starts_with("采集失败 · 行情密钥缺失或无效") => {
+                "行情认证失败，仅显示缓存"
+            }
             Some(s) if s.starts_with("采集失败") => "本轮采集失败，仅显示缓存",
             Some(s) if s.starts_with("启动中") => "正在核验缓存",
             _ => "数据降级或启动中",
@@ -208,7 +221,7 @@ fn service_status(feed: &V, t: Time) -> Vec<String> {
         "已同步"
     };
     let mut lines = vec![
-        format!("服务   {mode} · {phase}"),
+        format!("服务   {mode} · 快照时段 {phase}"),
         format!(
             "行情   最近采集 {}    下轮预计 {}",
             captured
@@ -297,6 +310,9 @@ fn status_separates_idle_closed_and_stale() {
     v["status"] = json!("采集失败 · PRIVATE");
     let failed = service_status(&v, t).join(" ");
     assert!(failed.contains("仅显示缓存") && !failed.contains("PRIVATE"));
+    v["status"] = json!("采集失败 · 没有有效行情 · 仅显示缓存");
+    let empty = service_status(&v, t).join(" ");
+    assert!(empty.contains("没有有效行情") && empty.contains("快照时段 休市"));
 }
 
 #[test]

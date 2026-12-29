@@ -111,14 +111,35 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
             valid.push((s, p, g, h, l, vol))
         }
     }
-    if valid.is_empty() {
+    let open = dates.contains(&day.as_str());
+    // Before the open the provider can return timestamped, untraded rows.
+    // Retain the calendar and independent news, never infer a zero return.
+    let items = rows(&q["item"]);
+    let awaiting_open = valid.is_empty()
+        && open
+        && next.is_some()
+        && t.hour() * 100 + t.minute() < 930
+        && items.len() == c.symbols.len()
+        && c.symbols
+            .iter()
+            .all(|symbol| items.iter().any(|row| row["thscode"] == *symbol))
+        && items.iter().all(|row| {
+            stamp(&row["asof"]).is_some_and(|at| date(at) == day && at <= t + Duration::seconds(10))
+        })
+        && items.iter().filter_map(|r| r["asof"].as_i64()).min() == q["timestamp"].as_i64();
+    if valid.is_empty() && !awaiting_open {
         return Err("没有有效行情".into());
     }
     let up = valid.iter().filter(|x| x.2 > 0.).count();
-    let breadth = up as f64 / valid.len() as f64;
-    let open = dates.contains(&day.as_str());
+    let breadth = match valid.len() {
+        0 => None,
+        n => Some(up as f64 / n as f64),
+    };
     let (phase, delay) = session::schedule(t, open, next.is_some(), c.interval_seconds);
     let mut reasons = vec![];
+    if awaiting_open {
+        reasons.push("盘前等待有效报价，暂停价格判断");
+    }
     if !open {
         reasons.push("日历未确认今日开市")
     }
@@ -145,25 +166,33 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
         reasons.push("自选数据不完整")
     }
     let confirmed = reasons.is_empty();
-    if breadth < c.min_breadth {
+    if breadth.is_some_and(|value| value < c.min_breadth) {
         reasons.push("上涨比例未达标")
     }
     let ready = reasons.is_empty();
-    let mut report = format!(
-        "FINS   /   上海时间 {t}\n{}\n行情 {ts}   自选上涨 {up}/{}   有效 {}/{}\n",
-        c.goal,
-        valid.len(),
-        valid.len(),
-        c.symbols.len()
-    );
-    report += &format!(
-        "{}  下一交易日 {}  快照时差 {:+} 秒  上涨比例 {:.0}% / 要求 {:.0}%\n",
-        phase,
-        next.unwrap_or("未知"),
-        (ts - t).num_seconds(),
-        breadth * 100.,
-        c.min_breadth * 100.
-    );
+    let mut report = format!("FINS   /   上海时间 {t}\n{}\n行情 {ts}   ", c.goal);
+    if let Some(value) = breadth {
+        report += &format!(
+            "自选上涨 {up}/{}   有效 {}/{}\n",
+            valid.len(),
+            valid.len(),
+            c.symbols.len()
+        );
+        report += &format!(
+            "{}  下一交易日 {}  快照时差 {:+} 秒  上涨比例 {:.0}% / 要求 {:.0}%\n",
+            phase,
+            next.unwrap_or("未知"),
+            (ts - t).num_seconds(),
+            value * 100.,
+            c.min_breadth * 100.
+        );
+    } else {
+        report += &format!(
+            "有效 0/{}   上涨比例未知\n{phase}  下一交易日 {}\n",
+            c.symbols.len(),
+            next.unwrap_or("未知")
+        );
+    }
     for symbol in &c.symbols {
         if !valid.iter().any(|x| x.0 == symbol) {
             report += &format!("缺失或无效 {symbol}\n")
@@ -210,10 +239,11 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
             report += &format!("{n} 不可用 {}\n", d[n]["error"])
         }
     }
-    Ok((
-        report,
-        json!({"day":day,"next":next,"plans":plans,"screens":screens,"rules":screen::rules(c),"breadth":breadth,"open":open,"confirmed":confirmed,"reasons":reasons,"delay":delay,"phase":phase}),
-    ))
+    let mut plan = json!({"day":day,"next":next,"plans":plans,"screens":screens,"rules":screen::rules(c),"breadth":breadth,"open":open,"confirmed":confirmed,"reasons":reasons,"delay":delay,"phase":phase});
+    if awaiting_open {
+        plan["quote_state"] = json!("awaiting_open");
+    }
+    Ok((report, plan))
 }
 fn demo(c: &Config, t: Time) -> V {
     let quotes:Vec<_>=c.symbols.iter().enumerate().map(|(i,s)|json!({"thscode":s,"asof":t.timestamp_millis(),"last_price":10.9,"price_change_ratio_pct":if i%3==2{-1.}else{2.},"volume":10000,"low_price":10,"high_price":11})).collect();
@@ -464,6 +494,35 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timestamped_preopen_rows_can_wait_without_fabricating_market_returns() {
+        let c: Config = toml::from_str(include_str!("../fins.example.toml")).unwrap();
+        let t: Time = "2026-12-29T09:20:00+08:00".parse().unwrap();
+        let mut raw = demo(&c, t);
+        for row in raw["quotes"]["item"].as_array_mut().unwrap() {
+            row["volume"] = json!(0);
+        }
+        let (text, plan) = analyze(&c, &raw, t).unwrap();
+        assert!(text.contains("上涨比例未知") && text.contains("模拟快讯"));
+        assert!(plan["breadth"].is_null());
+        assert_eq!(plan["quote_state"], "awaiting_open");
+        assert_eq!(plan["delay"], 600);
+        assert_eq!(plan["confirmed"], false);
+        assert!(rows(&plan["plans"]).is_empty());
+        assert!(analyze(&c, &raw, t + Duration::minutes(10)).is_err());
+        let mut missing = raw.clone();
+        missing["calendar"]["item"] = json!([]);
+        assert!(analyze(&c, &missing, t).is_err());
+        for invalid in [
+            V::Null,
+            json!((t + Duration::seconds(20)).timestamp_millis()),
+            json!((t - Duration::days(1)).timestamp_millis()),
+        ] {
+            let mut changed = raw.clone();
+            changed["quotes"]["item"][1]["asof"] = invalid;
+            assert!(analyze(&c, &changed, t).is_err());
+        }
+    }
     #[test]
     fn one_pre_close_quote_blocks_the_whole_batch() {
         let c = Config {

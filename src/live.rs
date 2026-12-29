@@ -203,6 +203,10 @@ fn research(c: &Config, d: &V) -> V {
             continue;
         };
         let mut notes = vec![];
+        if d["plan"]["quote_state"] == "awaiting_open" {
+            out[s] = json!(["盘前尚无有效报价，等待开盘"]);
+            continue;
+        }
         if let (Some(p), Some(h), Some(l), Some(g)) = (
             q["last_price"].as_f64(),
             q["high_price"].as_f64(),
@@ -265,6 +269,11 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) -> V {
         desk::supplement(&mut data, c)
     }
     data["breadth"] = breadth::cached();
+    let status = if status == "已同步" && data["plan"]["quote_state"] == "awaiting_open" {
+        "盘前等待有效报价 · 保留资讯"
+    } else {
+        status
+    };
     data["status"] = json!(status);
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
     if status.starts_with("采集失败") {
@@ -362,6 +371,7 @@ pub fn run(c: &Config) -> Result<()> {
                 drop(snapshot);
                 let snapshot = publish(&feed, c, status, delay);
                 degraded = status != "已同步"
+                    || snapshot["plan"]["quote_state"] == "awaiting_open"
                     || rows(&snapshot["news"]).is_empty()
                     || rows(&snapshot["hot"]).is_empty()
                     || snapshot["plan"]["next"].is_null();

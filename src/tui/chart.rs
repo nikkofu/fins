@@ -141,6 +141,7 @@ impl Inspection {
             .iter()
             .find(|q| q["thscode"] == *symbol)
             .unwrap_or(&V::Null);
+        let quote = display_quote(data, quote);
         let label = data["dailySources"][symbol]["label"]
             .as_str()
             .unwrap_or("本机缓存");

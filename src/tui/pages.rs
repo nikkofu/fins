@@ -121,6 +121,8 @@ impl App {
                         .into(),
                 ));
                 for q in rows(&d["quotes"]["item"]) {
+                    let quote = display_quote(d, q);
+                    let q = quote.as_ref();
                     let s = clean(&q["thscode"]);
                     let g = q["price_change_ratio_pct"].as_f64();
                     let change = g.map(|n| format!("{n:+.2}%")).unwrap_or_else(|| "—".into());

@@ -49,6 +49,15 @@ function listTest(){
  update({...initial,quotes:{...initial.quotes,item:[]}});draw();
  assert(!bars.length && $('#symbol').textContent==='—');
  update(initial);draw();assert(bars.length===150);
+ const before={...initial,plan:{...initial.plan,phase:'盘前',quote_state:'awaiting_open'},
+    quotes:{timestamp:Date.now(),item:[{thscode:'X',last_price:0,price_change_ratio_pct:0,volume:0,asof:Date.now()}]},
+    hot:['保留热榜'],news:[[Date.now(),'保留快讯']]};
+ update(before);draw();
+ assert($('#phase').textContent.includes('等待有效报价'));
+ assert($('#price').textContent==='—' && $('#pct').textContent==='—');
+ assert($('#hot').textContent.includes('保留热榜') && $('#news').textContent.includes('保留快讯'));
+ assert(before.quotes.item[0].last_price===0 && bars.length===150);
+ update(initial);draw();
  const ts=Date.parse('2026-01-02T10:00:00+08:00'), when=new Date(ts).toISOString();
  const live={asof:ts,open_price:10,high_price:13,low_price:9,last_price:12,volume:55};
  const [newBars,origin]=activeCandle(bars,live,when,'上午盘','已同步');

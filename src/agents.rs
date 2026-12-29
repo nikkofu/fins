@@ -354,8 +354,8 @@ pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> 
     let q = rows(&d["quotes"]["item"]);
     let gains: Vec<_> = q
         .iter()
-        .filter(|x| x["volume"].as_f64().unwrap_or_default() > 0.)
-        .filter_map(|x| x["price_change_ratio_pct"].as_f64())
+        .filter_map(screen::valid_bar)
+        .map(|(_, gain, _, _, _)| gain)
         .collect();
     let up = gains.iter().filter(|g| **g > 0.).count();
     let count = gains.len();
@@ -367,7 +367,7 @@ pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> 
     let avg = gains.iter().sum::<f64>() / count.max(1) as f64;
     let market = breadth::context(d, up, count);
     let phase = clean(&plan["phase"]);
-    vec![
+    let mut evidence = vec![
         (
             "chief",
             format!(
@@ -449,7 +449,16 @@ pub(crate) fn evidence_for(d: &V, t: Time) -> Vec<(&'static str, String, bool)> 
             ),
             true,
         ),
-    ]
+    ];
+    if plan["quote_state"] == "awaiting_open" {
+        for (role, note, ready) in &mut evidence {
+            if !matches!(*role, "news" | "heat") {
+                *note = "盘前等待有效报价，暂不计算涨跌和价格信号".into();
+                *ready = false;
+            }
+        }
+    }
+    evidence
 }
 fn cached(entry: &V, r: &Route, t: i64) -> bool {
     entry["provider"] == r.provider

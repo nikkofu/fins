@@ -134,6 +134,8 @@ impl App {
                     .iter()
                     .zip(&mut page.list)
                 {
+                    let quote = display_quote(&self.data, q);
+                    let q = quote.as_ref();
                     let change = q["price_change_ratio_pct"]
                         .as_f64()
                         .map(|n| format!("{n:+.2}%"))

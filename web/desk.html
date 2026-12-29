@@ -197,7 +197,9 @@ function update(D){
  $('#sync').style.color=D.status&&D.status!=='已同步'?'#fac774':'';
  if(D.due)txt('#due','预计下轮 '+time(D.due));
  freshness();if(!D.quotes)return;
- const Q=D.quotes.item,P=D.plan,selected=$('#symbol').textContent,anchor=end<bars.length?bars[end-1]?.[0]:null;
+ const P=D.plan,waiting=P.quote_state==='awaiting_open';
+ const Q=waiting?D.quotes.item.map(q=>({thscode:q.thscode,asof:q.asof,volume:q.volume})):D.quotes.item;
+ const selected=$('#symbol').textContent,anchor=end<bars.length?bars[end-1]?.[0]:null;
  for(const id of ['#news','#hot','#watch'])$(id).replaceChildren();
  const st=D.study,b=D.breadth;
  txt('#study',st?.eligible?'历史观察 '+st.start+' – '+st.end+'　有效 '+st.eligible+' 日 · 信号 '+st.signals+'　仅突破 '+st.breakout+'　仅失效 '+st.invalid+'　双触及 '+st.both+'　未触及 '+st.neither+'　缺失 '+st.missing+'　｜ 触及不代表成交或收益':'暂无可评估历史样本');
@@ -205,13 +207,13 @@ function update(D){
  if(!D.news.length)txt('#news','快讯暂无数据');
  if(!D.hot.length)txt('#hot','热榜暂无数据');
  showAgents(D.agents);txt('#heat',D.heatTime?time(D.heatTime):'');
-txt('#stamp','快照　'+time(D.quotes.timestamp));txt('#phase',(P.phase||'')+'　·　候选 '+P.plans.length+' 只');
+txt('#stamp','快照　'+time(D.quotes.timestamp));txt('#phase',waiting?'盘前 · 等待有效报价':(P.phase||'')+'　·　候选 '+P.plans.length+' 只');
 txt('#next',P.next||'待确认');txt('#explain','筛选依据为当日自选快照。日线单独更新，最后一根可能尚未收盘。');
 for(const [t,n] of D.news){let row=add($('#news'),'div','');add(row,'small',t?time(t).slice(5):'—');add(row,'span',n)}
 D.hot.forEach((n,i)=>{let row=add($('#hot'),'div','');add(row,'b',String(i+1).padStart(2,'0'));add(row,'span',n)});
-checkAlerts(Q,!initial&&D.status==="已同步"&&D.due+120000>Date.now());
+checkAlerts(Q,!waiting&&!initial&&D.status==="已同步"&&D.due+120000>Date.now());
 const list=Q.map((q,i)=>{
- let a=add($('#watch'),'button',''),g=q.price_change_ratio_pct,change=(g>0?'+':'')+fmt(g)+'%';
+ let a=add($('#watch'),'button',''),g=q.price_change_ratio_pct,change=Number.isFinite(g)?(g>0?'+':'')+fmt(g)+'%':'—';
  add(a,'span',q.thscode);add(a,'span',fmt(q.last_price));add(a,'span',change).style.color=color(g);
  a.onclick=()=>{list.forEach((b,j)=>b.classList.toggle('on',i===j));txt('#symbol',q.thscode);txt('#price',fmt(q.last_price));txt('#pct',change);$('#pct').style.color=color(g);
  const plan=P.plans.find(p=>p.symbol===q.thscode);

@@ -88,6 +88,43 @@ fn exercise() -> Result<()> {
         Ok(raw)
     };
     let mut tag = String::new();
+    // Zero pre-open turnover must not discard today's news or present a trade.
+    let pre = t.with_hour(9).unwrap().with_minute(19).unwrap();
+    let mut waiting = demo(&c, pre);
+    for row in waiting["quotes"]["item"].as_array_mut().unwrap() {
+        row["volume"] = json!(0);
+        row["last_price"] = json!(0);
+    }
+    waiting["hot"]["timestamp"] = json!(pre.timestamp_millis());
+    waiting["news"]["items"][0]["create_time_ms"] = json!(pre.timestamp_millis());
+    process_snapshot(&c, waiting, pre)?;
+    let restricted = publish(&feed, &c, "已同步", 600);
+    let pre_feed = tui::feed_at(&mut tag, addr)?.unwrap();
+    assert_eq!(pre_feed["status"], "盘前等待有效报价 · 保留资讯");
+    assert_eq!(pre_feed["plan"]["quote_state"], "awaiting_open");
+    assert!(pre_feed["plan"]["breadth"].is_null());
+    assert!(!rows(&pre_feed["news"]).is_empty() && !rows(&pre_feed["hot"]).is_empty());
+    assert_eq!(chief::plan(&restricted, pre, &V::Null)["priority"], 0);
+    let evidence = agents::evidence_for(&restricted, pre);
+    for (name, note, active) in evidence {
+        assert_eq!(active, matches!(name, "news" | "heat"), "{name}");
+        assert!(!note.contains("0/0") && !note.contains("+0.00%"));
+    }
+    let mut outdated = restricted.clone();
+    outdated["news"][0][0] = V::Null;
+    outdated["heatTime"] = json!((pre - Duration::hours(25)).timestamp_millis());
+    assert!(
+        agents::evidence_for(&outdated, pre)
+            .iter()
+            .all(|(_, _, ready)| !*ready)
+    );
+    let screen = tui::test_page(pre_feed, 0);
+    assert!(
+        !screen.contains("最新 0")
+            && screen.contains("盘前快照无有效报价")
+            && screen.contains("最新 —")
+    );
+    assert!(!std::path::Path::new("state/20261225-close.json").exists());
     // Pre-close, valid close, network failure, resumed next session and close.
     for time in [t - Duration::hours(1), t] {
         let mut sample = demo(&c, time);
