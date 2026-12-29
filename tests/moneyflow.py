@@ -44,17 +44,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert target.read_bytes()==original
     master,slave=pty.openpty()
     fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",26,160,0,0))
+    original_terminal=termios.tcgetattr(slave)
     p=subprocess.Popen([binary,"tui","flows","--offline"],cwd=root,env=env,stdin=slave,stdout=slave,stderr=slave)
     try:
         end=time.monotonic()+5
         output=b""
-        while time.monotonic()<end and b"125000.00" not in output:
+        # Drain the whole frame, not just the first visible amount. A large
+        # frame can otherwise block the child on a full pseudo-terminal.
+        while time.monotonic()<end and "q 退出".encode() not in output:
             if select.select([master],[],[],.3)[0]:
                 output+=os.read(master,32768)
+        assert "q 退出".encode() in output
         assert b"125000.00" in output and "主动买卖".encode() in output
-        assert b"99990000" not in output
         os.write(master,b"q")
+        end=time.monotonic()+5
+        while time.monotonic()<end and b"\x1b[?1049l" not in output:
+            if select.select([master],[],[],.3)[0]:
+                output+=os.read(master,32768)
+        assert b"\x1b[?1049l" in output and b"99990000" not in output
         assert p.wait(timeout=5)==0
+        assert termios.tcgetattr(slave)==original_terminal
     finally:
         if p.poll() is None:p.kill()
         p.wait()
