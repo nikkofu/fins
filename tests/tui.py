@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory() as tmp:
     proc=subprocess.Popen([binary,"tui","--demo"],cwd=tmp,stdin=slave,stdout=slave,stderr=slave,
                           env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"})
     try:
-        check(None,"演示 · 合成数据")
+        check(None,("演示 · 合成数据","研究任务","推理中 0","快讯与热度","90.0%","反例  ·"))
         check(b"/SIM.C\r","1 / 3")
         check(b"\r","日 K   SIM.C")
         check(b"\x1b[D","2026-06-10")

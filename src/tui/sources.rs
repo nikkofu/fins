@@ -28,7 +28,7 @@ fn age(value: &V, now: Time) -> String {
     format!("{} · {distance}前", at.format("%m-%d %H:%M:%S"))
 }
 
-fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
+pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
     let p = &snapshot["plan"];
     let Some(at) = stamp(&row["asof"]) else {
         return (GOLD, "缺少逐股时间");

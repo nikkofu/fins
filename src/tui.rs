@@ -17,6 +17,7 @@ mod chart;
 mod history;
 pub(crate) use history::active_window;
 mod layout;
+mod overview;
 mod pages;
 mod showcase;
 mod sources;

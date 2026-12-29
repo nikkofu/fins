@@ -138,18 +138,32 @@ impl App {
                         ),
                     ));
                     if p.list.len() - 1 == selected {
-                        p.detail.push(format!(
-                            "{s}   最新 {}   逐股 {}",
-                            val(&q["last_price"]),
-                            when(&q["asof"])
-                        ));
-                        p.detail.push(format!(
-                            "开 {}   高 {}   低 {}   昨收 {}",
-                            val(&q["open_price"]),
-                            val(&q["high_price"]),
-                            val(&q["low_price"]),
-                            val(&q["prev_price"])
-                        ));
+                        if w < 48 {
+                            p.detail.push(format!("{s}  逐股 {}", when(&q["asof"])));
+                            p.detail.push(format!(
+                                "开 {}   昨收 {}",
+                                val(&q["open_price"]),
+                                val(&q["prev_price"])
+                            ));
+                            p.detail.push(format!(
+                                "高 {}   低 {}",
+                                val(&q["high_price"]),
+                                val(&q["low_price"])
+                            ));
+                        } else {
+                            p.detail.push(format!(
+                                "{s}   最新 {}   逐股 {}",
+                                val(&q["last_price"]),
+                                when(&q["asof"])
+                            ));
+                            p.detail.push(format!(
+                                "开 {}   高 {}   低 {}   昨收 {}",
+                                val(&q["open_price"]),
+                                val(&q["high_price"]),
+                                val(&q["low_price"]),
+                                val(&q["prev_price"])
+                            ));
+                        }
                         p.detail.push(format!(
                             "日线 {}  {}",
                             rows(&d["bars"][&s])
@@ -192,6 +206,7 @@ impl App {
                             p.detail
                                 .push(format!("{reason} · 最近尝试 {}", val(&route["attempt"])));
                         }
+                        p.detail.extend(self.market_evidence(q, w));
                         p.detail.extend(rows(&d["notes"][&s]).iter().map(val));
                     }
                 }
