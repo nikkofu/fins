@@ -276,8 +276,12 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
                 errors.append("invalid_cache")
         best=old
         observed={}
+        checks={}
         for source in ("tencent","baostock"):
             response=request(source,symbol,exclusive_end)
+            # Local completion time only. The provider did not supply a ready time.
+            finished=dt.datetime.now(SH)
+            checks[source]={"finished":finished.isoformat(),"last_day":None,"days_behind":None}
             if not isinstance(response,list) or not response:
                 reason=response.get("error","empty") if isinstance(response,dict) else "empty"
             else:
@@ -285,6 +289,9 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
                     candidate=daily_candidate(dict(source=source,bars=response,checked=meta["checked"]),
                                               checked,exclusive_end,reference)
                     observed[source]=candidate["last_day"]
+                    checks[source]["last_day"]=candidate["last_day"]
+                    if same_day:
+                        checks[source]["days_behind"]=(today-dt.date.fromisoformat(candidate["last_day"])).days
                     # A valid prior-day response can still lag today's verified
                     # close. Keep it as an option while consulting the next source.
                     rank=(candidate["last_day"],len(response))
@@ -300,7 +307,7 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
                     reason="stale_or_conflict"
             errors.append(reason)
             meta["errors"].append([symbol,source,reason])
-        attempts[symbol]={"checked":meta["checked"],"retained":best is not None and best is old,
+        attempts[symbol]={"checks":checks,"checked":meta["checked"],"retained":best is not None and best is old,
                           "issues":errors,"observed":observed,
                           "target":str(today) if same_day else None}
         if best is not None:
@@ -310,6 +317,7 @@ def fetch_daily(symbols,checked,exclusive_end,primary,meta):
         time.sleep(1)
     if output:
         atomic(path,json.dumps(dict(checked=meta["checked"],data=output),allow_nan=False))
+    meta["daily_checks"]=attempts
     atomic(STATE/"supplement-daily-status.json",json.dumps(attempts))
 
 

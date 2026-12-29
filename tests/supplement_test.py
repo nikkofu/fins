@@ -91,6 +91,9 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(order,["tencent","baostock"])
         self.assertEqual(diag["observed"],{"tencent":"2026-12-25","baostock":"2026-12-28"})
         self.assertEqual(diag["issues"],["missing_close_day"])
+        self.assertEqual(diag["checks"]["tencent"]["days_behind"],3)
+        self.assertEqual(diag["checks"]["baostock"]["days_behind"],0)
+        self.assertIsNotNone(dt.datetime.fromisoformat(diag["checks"]["tencent"]["finished"]).tzinfo)
         self.assertEqual((selected["source"],selected["matched_day"]),("baostock","2026-12-28"))
         for response in ({"error":"timeout"},[bar(4)],[bar(3)]):
             selected,diag,_=fetch([[bar(3)],response])
@@ -100,6 +103,7 @@ class ProviderTest(unittest.TestCase):
         selected,diag,order=fetch([[bar(3)]],False)
         self.assertEqual(order,["tencent"])
         self.assertIsNone(diag["target"])
+        self.assertIsNone(diag["checks"]["tencent"]["days_behind"])
 
     def test_one_date(self):
         day,csv=s.merge_flow({"a":{"2026-12-24":0},"b":{"2026-12-23":2}})
