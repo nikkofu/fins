@@ -14,6 +14,7 @@ use std::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod chart;
+mod chat;
 mod history;
 pub(crate) use history::active_window;
 mod layout;
@@ -295,6 +296,7 @@ struct App {
     train: bool,
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
+    conversation: chat::Chat,
     indicators: bool,
     overlays: u8,
     oscillator: usize,
@@ -518,8 +520,11 @@ pub fn launch(mode: &str) -> Result<()> {
             app.refresh(&mut tag);
             next = Instant::now() + Wait::from_secs(3)
         }
+        app.conversation.poll();
         app.draw()?;
-        if !event::poll(if app.paused {
+        if !event::poll(if app.conversation.busy() {
+            Wait::from_millis(150)
+        } else if app.paused {
             Wait::from_secs(60)
         } else {
             next.saturating_duration_since(Instant::now())
@@ -530,6 +535,17 @@ pub fn launch(mode: &str) -> Result<()> {
             continue;
         };
         if k.kind == KeyEventKind::Release {
+            continue;
+        }
+        if app.conversation.open() {
+            app.chat_key(k.code, k.modifiers);
+            continue;
+        }
+        if app.conversation.busy()
+            && (matches!(k.code, Key::Char('q') | Key::Esc)
+                || k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            app.open_chat();
             continue;
         }
         if k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
@@ -552,6 +568,10 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             app.index = 0;
             app.scroll = 0;
+            continue;
+        }
+        if !app.help && matches!(k.code, Key::Char('@') | Key::F(2)) {
+            app.open_chat();
             continue;
         }
         if !app.help && (app.source_key(k.code) || app.chart_key(k.code)) {

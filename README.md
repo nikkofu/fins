@@ -29,6 +29,7 @@ cargo build --release --locked
 |快速确认后台进度、下一轮与剩余时间| `./start.sh status`，显示后退出 |
 |浏览合成样本，不接触本机数据| `./start.sh tui --demo` |
 |浏览自选、行情与信号| `./start.sh tui`，按 Enter 查看日 K，按 i 核验来源 |
+|单股研究与对话| 选中股票按 @ 或 F2，F3 换角色，F4 换模型，/help 查看工具 |
 |按角色核对调用、预留和 Token| `./start.sh usage`，按 Enter 展开 |
 |对比七日模型用量、超时和超预留| `./start.sh usage --week`，按 w 返回单日 |
 |筛选快讯或任务| `./start.sh tui news` 或 `./start.sh tui agents`，按 / 搜索 |

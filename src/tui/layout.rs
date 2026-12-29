@@ -322,7 +322,7 @@ impl App {
         frame.push(vec![(
             TEAL,
             if w >= 76 {
-                "← → 切页  ↑ ↓ 选择  / 搜索  PgUp/Dn 详情  空格 暂停  r 刷新  ? 帮助  q 退出".into()
+                "← → 切页  ↑ ↓ 选择  / 搜索  @ 对话  空格 暂停  r 刷新  ? 帮助  q 退出".into()
             } else {
                 "Tab 切页  / 搜索  ? 帮助  q 退出".into()
             },
@@ -348,7 +348,9 @@ impl App {
         let (cols, lines) = terminal::size()?;
         let size = (cols.min(512), lines.min(200));
         let w = usize::from(size.0.saturating_sub(2)).max(1);
-        let frame: Vec<Line> = if self.sources.is_some() && !self.help {
+        let frame: Vec<Line> = if self.conversation.open() {
+            self.conversation.frame(w, usize::from(size.1))
+        } else if self.sources.is_some() && !self.help {
             self.source_frame(w, usize::from(size.1))
         } else if let Some(chart) = self.chart.as_ref().filter(|_| !self.help) {
             chart.render(self, w, usize::from(size.1))

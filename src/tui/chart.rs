@@ -544,7 +544,7 @@ impl Inspection {
             out,
             h,
             if w >= 86 {
-                "a 均线 e EMA b 布林 v 副图 c 清空 m 数值 i 来源 ← → 回看 +/- 缩放 q 退出"
+                "a 均线 e EMA b 布林 v 副图 c 清空 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
             } else {
                 "a/e/b 叠加 v 副图 c 清空 Esc 返回"
             },
@@ -819,4 +819,13 @@ fn momentum_and_bands_follow_the_cursor() {
     assert!(data[7][11].is_none() && data[8][11].is_some());
     assert!((data[13][10].unwrap() - 29.).abs() < 1e-8);
     assert_eq!(overlay_keys(7), vec![0, 1, 2, 3, 4, 5]);
+}
+
+pub(super) fn signals(series: &V) -> V {
+    let Some(bars) = candles(series) else {
+        return V::Null;
+    };
+    let values = studies(&bars);
+    let v = values.last().unwrap();
+    json!({"day":bars.last().unwrap().day.to_string(),"ma5":v[0],"ma20":v[1],"ema12":v[2],"ema26":v[3],"boll_upper":v[4],"boll_lower":v[5],"dif":v[6],"dea":v[7],"macd":v[8],"rsi14":v[9],"atr14":v[10],"k":v[11],"d":v[12],"j":v[13]})
 }

@@ -1,0 +1,78 @@
+"""No network or model account. Fake CLI checks tool loop, filtering and dialogue."""
+import datetime as dt
+import json, os, tempfile, unittest, sys, subprocess, fcntl, termios, struct, select, time, pty
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"scripts"))
+import stock_mcp
+
+
+class Chat(unittest.TestCase):
+    def test_tool_shapes(self):
+        row=dict(thscode="600000.SH",last_price=10,token="PRIVATE")
+        data=dict(timestamp=100,item=[row])
+        for result in [dict(structuredContent=data),dict(content=[dict(type="text",text=json.dumps(dict(data=data)))])]:
+            self.assertEqual(stock_mcp.extract(result,"600000.SH")["values"],{"last_price":10})
+            with self.assertRaises(ValueError):stock_mcp.extract(result,"000001.SZ")
+        with self.assertRaises(ValueError):stock_mcp.extract(dict(isError=True),"600000.SH")
+
+    def test_tui(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            state=root/"state"
+            state.mkdir()
+            today=dt.datetime.now(stock_mcp.SH)
+            day=today.strftime("%Y%m%d")
+            quotes=dict(timestamp=1,item=[dict(thscode=s,last_price=i+1) for i,s in enumerate(["601398.SH","000002.SZ"])])
+            (state/(day+".json")).write_text(json.dumps(dict(captured=today.isoformat(),plan=dict(day=day,plans=[]),inputs=dict(quotes=quotes))))
+            (root/"fins.toml").write_bytes((ROOT/"fins.example.toml").read_bytes())
+            mock=root/"fake"
+            mock.write_text("""#!/bin/sh
+test -z "$FUYAO_API_KEY" || exit 1
+case "$*" in
+ *000002.SZ*) exit 1;;
+ *second*first*|*first*second*) msg=REMEMBERED;;
+ *tool_result*) msg=RESEARCH_OK;;
+ *) msg=/history;;
+esac
+printf '{"type":"text","part":{"text":"%s"}}\\n' "$msg"
+""")
+            mock.chmod(0o700)
+            (root/"chat.toml").write_text((ROOT/"examples/chat.toml").read_text().split("[market]")[0]+f'cli = "{mock}"\n')
+            with (root/"chat.toml").open("a") as f:
+                f.write(f'\n[technical]\nenabled=true\nprovider="opencode"\nmodel="test/alternate"\nthinking="low"\ntimeout=5\nttl=60\ncli="{mock}"\n')
+            master,slave=pty.openpty()
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",35,152,0,0))
+            proc=subprocess.Popen([ROOT/"target/release/fins","tui"],cwd=root,env={"PATH":"/bin:/usr/bin","TERM":"xterm-256color","FUYAO_API_KEY":"PRIVATE"},stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
+            def see(key,text):
+                if key:os.write(master,key)
+                buf=b""
+                until=time.monotonic()+7
+                while time.monotonic()<until:
+                    if select.select([master],[],[],.2)[0]:
+                        buf+=os.read(master,65536)
+                        self.assertNotIn(b"PRIVATE",buf)
+                        if text.encode() in buf:return
+                self.fail(text)
+            try:
+                see(None,"q 退出")
+                see(b"@","综合研究")
+                see(b"/role\r","投资研究")
+                see(b"first\r","RESEARCH_OK")
+                see(b"/model\r","test/alternate")
+                see(b"second\r","REMEMBERED")
+                see(b"/stock 000002.SZ\r","FINS  /  000002.SZ")
+                see(b"/stock 601398.SH\r","FINS  /  601398.SH")
+                see(b"/save\r","本股对话已保存")
+                see(b"/clear\r","本股会话已清空")
+                see(b"/resume\r","已恢复为历史对话")
+                see(b"/team test\r","第 4 次推理")
+                see(b"\x1b","q 退出")
+                see(b"j\r","日 K")
+                see(b"@","FINS  /  000002.SZ")
+                self.assertFalse(list(state.glob("*agents*")))
+            finally:
+                proc.kill()
+                proc.wait()
+                os.close(master)
+                os.close(slave)
