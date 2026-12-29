@@ -24,7 +24,7 @@ pub fn describe(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "quota" => "模型额度不足，请核对订阅和预算",
         "rate" => "模型服务限流，等待冷却",
-        "auth" => "CLI 未授权或登录已失效",
+        "auth" => "CLI 请求认证失败",
         "model" => "模型或推理档位不可用，请检查配置",
         "network" => "网络连接失败，请核对服务端点",
         "permission" => "操作被权限策略阻止",

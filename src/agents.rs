@@ -1281,7 +1281,7 @@ exit 1
         assert!(!ledger.contains("private text"));
         assert_eq!(
             audit::terminal(&date(now())).unwrap()["events"][0]["failure"],
-            "CLI 未授权或登录已失效"
+            "CLI 请求认证失败"
         );
         // A restarted scheduler sees the journal's failure and makes no new reservation.
         s.daily_calls = 3;

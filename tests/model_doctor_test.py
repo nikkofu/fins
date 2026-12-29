@@ -30,6 +30,7 @@ class Models(unittest.TestCase):
                 return reply.stdout
             result=inspect()
             self.assertIn("已找到可执行文件",result)
+            self.assertIn("角色指定的绝对路径",result)
             self.assertIn("单次预留 16000 Token",result)
             (root/"agents.toml").write_text(cfg.replace("# reserve_tokens = 12000","reserve_tokens = 12000"))
             self.assertIn("单次预留 12000 Token",inspect())
@@ -54,6 +55,33 @@ class Models(unittest.TestCase):
             cli.chmod(0o600)
             self.assertIn("未找到可执行文件",inspect())
             self.assertEqual(file.read_bytes(),original)
+
+
+    def test_distinct_executables_never_run_or_expose_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"fins.toml").write_bytes((ROOT/"fins.example.toml").read_bytes())
+            cfg=(ROOT/"agents.example.toml").read_text().replace("enabled = false","enabled = true",1)
+            (root/"agents.toml").write_text(cfg)
+            routes=[root/f"PRIVATE_{i}" for i in range(4)]
+            for folder in routes:folder.mkdir()
+            program=routes[0]/"agy"
+            program.write_text("#!/bin/sh\ntouch should_not_run\n")
+            program.chmod(0o700)
+            (routes[1]/"agy").symlink_to(program)
+            os.link(program,routes[2]/"agy")
+            env={"PATH":os.pathsep.join(map(str,[*routes,routes[0]]))+":/usr/bin:/bin"}
+            def inspect():
+                out=subprocess.check_output([BIN,"doctor","--models"],env=env,cwd=root,timeout=5,text=True)
+                self.assertNotIn("PRIVATE",out)
+                self.assertFalse((root/"should_not_run").exists())
+                return out
+            self.assertNotIn("不同安装",inspect())
+            duplicate=routes[3]/"agy"
+            duplicate.write_bytes(program.read_bytes())
+            duplicate.chmod(0o700)
+            self.assertIn("PATH 中有 2 个不同安装",inspect())
+            self.assertFalse((root/"state").exists())
 
 
 if __name__=="__main__":unittest.main()

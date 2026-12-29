@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"j","▸ 000002.SZ")
         check(b"k","12345.67")
         check(b"2","AI 用量")
-        check(b"\r","CLI 未授权或登录已失效")
+        check(b"\r","CLI 请求认证失败")
         check(b"\r","查看逐次调用")
         check(b"[","无法读取")
         check(b"]","AI 用量")

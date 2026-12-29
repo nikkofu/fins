@@ -1,20 +1,31 @@
 //! Diagnose routing and existing receipts without launching any provider.
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    collections::BTreeSet,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+};
 
-fn executable(route: &Route) -> bool {
-    fn available(path: &Path) -> bool {
+// Count distinct executables without resolving identities into a report.
+// Hard links, symlink aliases and repeated PATH entries identify one file.
+fn installations(route: &Route) -> usize {
+    let identity = |path: &Path| {
         path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
+            .ok()
+            .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .map(|m| (m.dev(), m.ino()))
+    };
     if let Some(s) = &route.cli {
-        return available(Path::new(s));
+        return usize::from(identity(Path::new(s)).is_some());
     }
-    env::var_os("PATH").is_some_and(|path| {
-        env::split_paths(&path)
-            .filter(|p| p.is_absolute())
-            .any(|p| available(&p.join(&route.provider)))
-    })
+    let Some(path) = env::var_os("PATH") else {
+        return 0;
+    };
+    env::split_paths(&path)
+        .filter(|p| p.is_absolute())
+        .filter_map(|p| identity(&p.join(&route.provider)))
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 // Shared by the read-only projection and the automatic launch check.
@@ -145,7 +156,7 @@ pub(crate) fn doctor() -> Result<()> {
     let mut enabled = 0;
     for (name, r) in s.agents.iter().filter(|(_, v)| v.enabled) {
         enabled += 1;
-        let found = executable(r);
+        let candidates = installations(r);
         let recent = rows(&state["history"])
             .iter()
             .rev()
@@ -176,12 +187,22 @@ pub(crate) fn doctor() -> Result<()> {
         outln!(
             "{name} / {}   {}   最近 {last}   {before}",
             r.provider,
-            if found {
+            if candidates > 0 {
                 "已找到可执行文件"
             } else {
                 "未找到可执行文件"
             }
         );
+        if r.cli.is_some() {
+            outln!("  路径来源  角色指定的绝对路径");
+        } else if candidates > 1 {
+            outln!("  路径来源  PATH 中有 {candidates} 个不同安装，后台可能选用不同版本");
+        } else {
+            outln!("  路径来源  PATH");
+        }
+        if recent.is_some_and(|v| v["ok"] == false && v["failure"] == "auth") {
+            outln!("  该次请求认证失败。请分别核对登录方式、CLI 来源和后台环境。");
+        }
         outln!(
             "  TTL {} 秒   超时 {} 秒   提供方并发上限 {}   单次预留 {} Token",
             r.ttl,
