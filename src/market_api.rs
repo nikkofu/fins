@@ -118,6 +118,18 @@ pub(super) fn watch_snapshot(symbol: &str) -> Response {
     if !valid_symbol(symbol) || !config().is_ok_and(|c| c.symbols.iter().any(|s| s == symbol)) {
         return Err(Issue::Permission);
     }
+    interactive_request(&format!("a-share/prices/snapshot?thscodes={symbol}"))
+}
+pub(super) fn sector_map(codes: &[String]) -> Response {
+    if codes.is_empty() || !config().is_ok_and(|c| c.symbols == codes) {
+        return Err(Issue::Permission);
+    }
+    interactive_request(&format!(
+        "a-share-index/constituents/ths-index-list-by-stock?thscode={}",
+        codes.join(",")
+    ))
+}
+fn interactive_request(path: &str) -> Response {
     let day = date(now());
     if QUOTA_DAY.load(Ordering::Relaxed) == day.parse::<i64>().unwrap_or_default()
         || fs::read_to_string("state/quota").is_ok_and(|v| v.trim() == day)
@@ -131,7 +143,7 @@ pub(super) fn watch_snapshot(symbol: &str) -> Response {
         .find_map(|s| s.strip_prefix("FUYAO_API_KEY="))
         .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or(Issue::Auth)?;
-    request(&format!("a-share/prices/snapshot?thscodes={symbol}"), key)
+    request(path, key)
 }
 fn request(path: &str, key: &str) -> Response {
     let timeout = if path.contains("snapshot?limit=") {

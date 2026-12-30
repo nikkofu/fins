@@ -194,7 +194,7 @@ impl App {
                 page.head.push((GOLD, leaders));
             }
             let action = if w >= 46 && self.demo_time.is_none() && !self.offline {
-                "   g 问 AI   d 五档"
+                "   g 问 AI   d 五档  B 板块"
             } else {
                 ""
             };
@@ -411,6 +411,8 @@ impl App {
         let w = usize::from(size.0.saturating_sub(2)).max(1);
         let mut frame: Vec<Line> = if self.conversation.open() {
             self.conversation.frame(w, usize::from(size.1))
+        } else if self.sectors.open {
+            self.sector_frame(w, usize::from(size.1))
         } else if self.radar.open {
             self.radar_frame(w, usize::from(size.1))
         } else if self.sources.is_some() && !self.help {

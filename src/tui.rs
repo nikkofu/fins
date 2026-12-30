@@ -25,6 +25,7 @@ mod layout;
 mod overview;
 mod pages;
 mod radar;
+mod sectors;
 mod showcase;
 mod sources;
 mod validation;
@@ -311,6 +312,7 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    sectors: sectors::Sectors,
     radar: radar::Radar,
     fast: fast::Fast,
     bridge: bridge::Bridge,
@@ -602,6 +604,7 @@ pub fn launch(mode: &str) -> Result<()> {
         app.draw()?;
         if !event::poll(
             if app.conversation.busy()
+                || app.sectors.open && app.sectors.busy()
                 || app.chart.is_some() && app.minute.busy() && !app.paused
                 || (app.bridge.busy() || app.fast.active()) && !app.paused && app.tab == 0
             {
@@ -682,6 +685,7 @@ pub fn launch(mode: &str) -> Result<()> {
         if app.tab == 0
             && !app.help
             && !app.radar.open
+            && !app.sectors.open
             && app.chart.is_none()
             && app.sources.is_none()
             && (k.code == Key::Char('d') || app.depth && k.code == Key::Esc)
@@ -690,7 +694,7 @@ pub fn launch(mode: &str) -> Result<()> {
             app.scroll = 0;
             continue;
         }
-        if app.radar_key(k.code) {
+        if app.sector_key(k.code) || app.radar_key(k.code) {
             continue;
         }
         if !app.help
