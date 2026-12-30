@@ -556,9 +556,9 @@ impl Inspection {
             out,
             h,
             if w >= 86 {
-                "[ ] 周期  a 均线 e EMA b 布林 v 副图 p 对比 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
+                "[ ] 周期  a 均线 e EMA b 布林 v 副图 p 对比 @ 对话 i 来源 ← → 回看 Esc 返回"
             } else {
-                "[ ] 周期 a/e/b 叠加 v 副图 c 清空 Esc 返回"
+                "[ ] 周期  v 副图  Esc 返回"
             },
         )
     }

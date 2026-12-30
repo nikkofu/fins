@@ -5,6 +5,7 @@ const PERIODS: [usize; 7] = [0, 1, 5, 15, 30, 60, 240];
 #[derive(Clone, Copy)]
 struct Point {
     end: usize,
+    provisional: bool,
     bar: Candle,
 }
 type Reply = std::result::Result<Vec<Point>, &'static str>;
@@ -111,6 +112,7 @@ fn parse(symbol: &str, kind: usize, raw: &V, t: Time) -> Option<Vec<Point>> {
         last = end;
         v.push(Point {
             end,
+            provisional: end > minute(t),
             bar: Candle {
                 day: t.date_naive(),
                 open: o,
@@ -138,6 +140,7 @@ fn aggregate(data: &[Point], base: usize, period: usize, t: Time) -> Vec<Point> 
             group = Some(*x);
         } else if let Some(g) = group.as_mut().filter(|g| g.end + base == x.end) {
             g.end = x.end;
+            g.provisional |= x.provisional;
             g.bar.close = x.bar.close;
             g.bar.high = g.bar.high.max(x.bar.high);
             g.bar.low = g.bar.low.min(x.bar.low);
@@ -146,8 +149,11 @@ fn aggregate(data: &[Point], base: usize, period: usize, t: Time) -> Vec<Point> 
             group = None;
         }
         if let Some(mut g) = group
-            && (x.end == boundary + period || x.end > minute(t))
+            && (x.end == boundary + period
+                || x.provisional
+                || (Some(x.end) == data.last().map(|p| p.end) && boundary + period > minute(t)))
         {
+            g.provisional |= g.end < boundary + period;
             g.end = boundary + period;
             result.push(g);
             group = None
@@ -172,7 +178,6 @@ fn load(symbol: &str, kind: usize, t: Time) -> Reply {
     let d = serde_json::from_slice::<V>(&raw).map_err(|_| "行情格式异常")?;
     parse(symbol, kind, &d, t).ok_or("暂无今日有效数据")
 }
-#[derive(Default)]
 pub(in crate::tui) struct View {
     symbol: String,
     day: String,
@@ -182,21 +187,31 @@ pub(in crate::tui) struct View {
     errors: BTreeMap<usize, (&'static str, Instant)>,
     pending: Option<(usize, mpsc::Receiver<Reply>)>,
 }
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            symbol: String::new(),
+            day: String::new(),
+            period: 240,
+            pin: None,
+            entries: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            pending: None,
+        }
+    }
+}
 impl View {
     fn base(&self) -> usize {
         self.period.min(5)
     }
     pub(in crate::tui) fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.active() && self.pending.is_some()
     }
     pub(super) fn active(&self) -> bool {
         self.period != 240
     }
     pub(super) fn reset(&mut self) {
-        *self = Self {
-            period: 240,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
     pub(super) fn cycle(&mut self, reverse: bool) {
         let at = PERIODS.iter().position(|n| *n == self.period).unwrap_or(6);
@@ -234,7 +249,6 @@ impl View {
     }
     pub(in crate::tui) fn poll(&mut self, symbol: &str, t: Time, demo: bool, offline: bool) {
         if !self.active() {
-            self.pending = None;
             return;
         }
         if self.symbol != symbol || self.day != date(t) {
@@ -282,6 +296,7 @@ impl View {
                     let p = 10. + (end as f64 * 0.17).sin() * 0.3;
                     Point {
                         end,
+                        provisional: false,
                         bar: Candle {
                             day: t.date_naive(),
                             open: p,
@@ -330,7 +345,11 @@ impl View {
                 self.symbol, self.day
             ),
         )];
-        let help = " [ ] 周期   ← → 回看   End 跟随   Esc 返回";
+        let help = if w >= 46 {
+            " [ ] 周期   ← → 回看   End 跟随   Esc 返回"
+        } else {
+            "[ ] 周期  ← → 回看  Esc 返回"
+        };
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "请放大终端"));
             return finish(out, h, help);
@@ -356,9 +375,11 @@ impl View {
         let i = self.index(&pts);
         let x = pts[i];
         let b = x.bar;
-        let status = if app.paused {
+        let status = if x.provisional && (app.paused || minute(t) >= x.end) {
+            "未确认"
+        } else if app.paused {
             "暂停"
-        } else if x.end > minute(t) {
+        } else if x.provisional {
             "形成中"
         } else if self.pin.is_some() {
             "定位"
@@ -476,6 +497,16 @@ mod tests {
             v[0].bar.volume,
             data[2..5].iter().map(|p| p.bar.volume).sum::<f64>()
         );
+    }
+    #[test]
+    fn cached_partial_candle_stays_unconfirmed_after_boundary() {
+        let t: Time = "2026-12-30T10:04:00+08:00".parse().unwrap();
+        let raw = json!([{"day":"2026-12-30 10:05:00","open":"10","high":"11","low":"9","close":"10","volume":"100"}]);
+        let data = parse("600000.SH", 5, &raw, t).unwrap();
+        let later = t + Duration::minutes(20);
+        assert!(aggregate(&data, 5, 5, later)[0].provisional);
+        assert!(aggregate(&data, 5, 15, later)[0].provisional);
+        assert!(!parse("600000.SH", 5, &raw, later).unwrap()[0].provisional);
     }
     #[test]
     fn normalize_minutes() {
