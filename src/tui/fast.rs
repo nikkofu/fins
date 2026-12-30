@@ -99,9 +99,40 @@ fn pushed(row: &V) -> Option<V> {
     {
         return None;
     }
-    Some(
-        json!({"thscode":code,"last_price":last,"prev_price":prev,"open_price":open,"high_price":high,"low_price":low,"volume":vol,"price_change_ratio_pct":pct,"asof":row["asof"].as_i64()?,"push":true,"fast_source":"本地推送"}),
-    )
+    let mut quote = json!({"thscode":code,"last_price":last,"prev_price":prev,"open_price":open,"high_price":high,"low_price":low,"volume":vol,"price_change_ratio_pct":pct,"asof":row["asof"].as_i64()?,"push":true,"fast_source":"本地推送"});
+    if row["provider"] == "tdx" {
+        quote["fast_source"] = json!("通达信");
+        for side in ["bids", "asks"] {
+            let mut levels = Vec::new();
+            let mut last = None;
+            for level in rows(&row[side]).iter().take(5) {
+                let Some(p) = level[0].as_f64().filter(|v| *v > 0.) else {
+                    break;
+                };
+                let Some(n) = level[1].as_u64().filter(|v| *v > 0) else {
+                    break;
+                };
+                if last.is_some_and(|prev| if side == "bids" { p >= prev } else { p <= prev }) {
+                    break;
+                }
+                levels.push(json!([p, n]));
+                last = Some(p);
+            }
+            quote[side] = json!(levels);
+        }
+        if let (Some(b), Some(a)) = (quote["bids"][0][0].as_f64(), quote["asks"][0][0].as_f64())
+            && b >= a
+        {
+            quote["bids"] = V::Null;
+            quote["asks"] = V::Null;
+        }
+        for k in ["limit_up", "limit_down"] {
+            if let Some(n) = row[k].as_f64().filter(|v| *v > 0.) {
+                quote[k] = json!(n)
+            }
+        }
+    }
+    Some(quote)
 }
 fn subscribe(codes: Vec<String>, tx: mpsc::SyncSender<Batch>) {
     let run = || -> Result<()> {
@@ -147,7 +178,7 @@ pub(super) struct Fast {
     base: Option<V>,
     codes: Vec<String>,
     quotes: BTreeMap<String, V>,
-    held: BTreeMap<String, V>,
+    held: BTreeMap<(i64, String), V>,
     http: Option<mpsc::Receiver<Batch>>,
     stream: Option<mpsc::Receiver<Batch>>,
     next: Option<Instant>,
@@ -196,7 +227,7 @@ impl Fast {
             parts.push(format!("请求 {ms} ms"))
         }
         if let Some(ms) = self.latency {
-            parts.push(format!("最近报价到达时相差 {ms} ms"))
+            parts.push(format!("最近报价显示时相差 {ms} ms"))
         }
         parts.join("   ")
     }
@@ -220,12 +251,9 @@ impl Fast {
                 continue;
             }
             if at > t {
-                if self
-                    .held
-                    .get(code)
-                    .is_none_or(|old| old["asof"].as_i64() < q["asof"].as_i64())
-                {
-                    self.held.insert(code.to_string(), q);
+                if self.held.len() < 240 {
+                    self.held
+                        .insert((at.timestamp_millis(), code.to_owned()), q);
                 }
                 continue;
             }
@@ -273,7 +301,7 @@ impl Fast {
             self.codes = codes;
             self.health.retain(|s, _| self.codes.contains(s));
             self.quotes.retain(|s, _| self.codes.contains(s));
-            self.held.retain(|s, _| self.codes.contains(s));
+            self.held.retain(|(_, s), _| self.codes.contains(s));
         }
         if self.codes.is_empty() {
             return;
@@ -294,8 +322,21 @@ impl Fast {
         for _ in 0..8 {
             match self.stream.as_ref().map(|rx| rx.try_recv()) {
                 Some(Ok(Ok(items))) => {
+                    for row in &items {
+                        if row["fast_source"] == "通达信"
+                            && let Some(code) = row["thscode"].as_str()
+                        {
+                            self.health
+                                .entry(code.to_owned())
+                                .or_default()
+                                .push(code, row, t);
+                            self.stream_status = "通达信推送已连接";
+                        }
+                    }
                     if self.accept(items, t) > 0 {
-                        self.stream_status = "本地推送已连接";
+                        if self.stream_status != "通达信推送已连接" {
+                            self.stream_status = "本地推送已连接";
+                        }
                         break;
                     }
                 }
@@ -457,6 +498,18 @@ mod tests {
         f.apply(&mut d, t + Duration::seconds(2));
         assert_eq!(d["quotes"]["item"][0]["last_price"], 10);
         assert!(f.held.is_empty());
+    }
+    #[test]
+    fn tdx_books_keep_lots_and_reject_crossed_auction() {
+        let mut q = json!({"provider":"tdx","thscode":"600000.SH","last_price":10,"prev_price":10,"open_price":10,"high_price":11,"low_price":9,"volume":100,"price_change_ratio_pct":0,"asof":1,"bids":[[9.99,100],[9.98,12]],"asks":[[10.01,45]],"limit_up":11});
+        let row = pushed(&q).unwrap();
+        assert_eq!(row["fast_source"], "通达信");
+        assert_eq!(row["bids"][1][1], 12);
+        assert_eq!(row["asks"][0][1], 45);
+        q["asks"][0][0] = json!(9.99);
+        let row = pushed(&q).unwrap();
+        assert_eq!(row["last_price"], 10.);
+        assert!(row["bids"].is_null() && row["asks"].is_null());
     }
     #[test]
     fn http_fields_and_identity() {

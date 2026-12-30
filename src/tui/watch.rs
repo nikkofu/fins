@@ -303,7 +303,14 @@ pub(super) fn depth(q: &V, time: &str, w: usize) -> Vec<String> {
         out.push(note.to_owned())
     }
     if rows(&q["asks"]).is_empty() && rows(&q["bids"]).is_empty() {
-        out.push("暂无有效挂单，盘中可用 tui --fast 查看".into());
+        out.push(
+            if q["fast_source"] == "通达信" {
+                "暂无连续竞价盘口，集合竞价时可能缺档"
+            } else {
+                "暂无有效挂单，盘中可用 tui --fast 查看"
+            }
+            .into(),
+        );
         out.push("按 d 返回个股详情".into());
         return out;
     }

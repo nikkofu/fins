@@ -15,7 +15,7 @@ FUYAO_API_KEY=
 TDX_API_KEY=
 ```
 
-`./start.sh keys` 只显示是否填写，不联网，不打印内容。同花顺扶摇使用第一项。第二项为通达信预留，尚未接入实际行情。[通达信官方 SDK](https://help.tdx.com.cn/quant/docs/markdown/mindoc-1hjbgqpdhv114.html) 的后台模式需要数据服务 Key，填写 Fins 配置不会自动登录 SDK。
+`./start.sh keys` 只显示是否填写，不联网，不打印内容。同花顺扶摇使用第一项。第二项用于 `./start.sh tdx` 启动通达信订阅和终端。[本机安装与安全说明](docs/alerts.md#通达信行情订阅)。[通达信官方 SDK](https://help.tdx.com.cn/quant/docs/markdown/mindoc-1hjbgqpdhv114.html) 的后台模式需要数据服务 Key，填写 Fins 配置不会自动登录 SDK。
 
 ## 首次运行
 

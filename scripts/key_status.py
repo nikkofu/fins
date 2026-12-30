@@ -31,4 +31,4 @@ def report(path):
 
 if __name__ == "__main__":
     print(*report(Path(".env")), sep="\n")
-    print("只检查本机文件，不验证账号权限。通达信尚未连接。")
+    print("只检查本机文件，不验证账号权限。用 ./start.sh tdx 打开通达信行情。")

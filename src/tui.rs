@@ -479,9 +479,12 @@ pub fn launch(mode: &str) -> Result<()> {
     let mut weekly = false;
     let mut offline = false;
     let mut fast = false;
+    let mut tdx = false;
     let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
-        if opt == "--fast" && mode == "tui" {
+        if opt == "--tdx" && mode == "tui" {
+            tdx = true;
+        } else if opt == "--fast" && mode == "tui" {
             fast = true;
         } else if opt == "--demo" && mode == "tui" {
             demo_time = Some(showcase::time());
@@ -512,7 +515,7 @@ pub fn launch(mode: &str) -> Result<()> {
             day = Some(opt)
         } else {
             return Err(
-                "用法：usage [YYYYMMDD] [--week] [--json] 或 tui [页面] [--offline|--demo|--fast]"
+                "用法：usage [YYYYMMDD] [--week] [--json] 或 tui [页面] [--offline|--demo|--fast|--tdx]"
                     .into(),
             );
         }
@@ -574,7 +577,7 @@ pub fn launch(mode: &str) -> Result<()> {
             if !app.paused || app.bridge.dirty {
                 app.fast.restore(&mut app.data);
             }
-            let streaming = app.radar.engine.rules.stream && !app.radar.engine.invalid;
+            let streaming = tdx || (app.radar.engine.rules.stream && !app.radar.engine.invalid);
             app.bridge.poll(
                 &mut app.data,
                 app.paused || app.tab != 0 || app.fast.enabled || streaming,

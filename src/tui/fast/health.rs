@@ -62,12 +62,16 @@ impl Source {
 #[derive(Default)]
 pub(super) struct Health {
     tencent: Source,
+    tdx: Source,
     east: Source,
     checks: u64,
     matched: u64,
     checked: Option<i64>,
 }
 impl Health {
+    pub fn push(&mut self, s: &str, row: &V, t: Time) {
+        self.tdx.record(&Ok(vec![row.clone()]), s, t);
+    }
     pub fn record(&mut self, east: bool, s: &str, result: &Batch, t: Time) {
         let source = if east {
             &mut self.east
@@ -87,11 +91,17 @@ impl Health {
     }
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![];
+        if self.tdx.calls > 0 {
+            lines.push(self.tdx.summary("通达信推送"));
+        }
         if self.tencent.calls > 0 {
             lines.push(self.tencent.summary("腾讯"))
         }
         if self.east.calls > 0 {
             lines.push(self.east.summary("东财"))
+        }
+        if self.tencent.calls == 0 || self.east.calls == 0 {
+            return lines;
         }
         lines.push(if self.checks == 0 {
             "暂未取得同秒报价".into()
@@ -110,6 +120,8 @@ fn count_once_per_matching_timestamp() {
             json!({"thscode":"X","asof":t.timestamp_millis(),"last_price":price,"prev_price":9.}),
         ])
     };
+    h.push("X", &quote(10.).unwrap()[0], t);
+    assert!(h.lines()[0].contains("通达信推送  有效 1/1"));
     h.record(false, "X", &quote(10.), t);
     h.record(true, "X", &Err("响应为空"), t);
     h.record(true, "X", &quote(10.), t);

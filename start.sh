@@ -17,6 +17,10 @@ python_cmd() {
   done
   printf '%s\n' python3
 }
+if [[ ${1:-} == tdx ]]; then
+  unset FUYAO_API_KEY TUSHARE_TOKEN GH_TOKEN GITHUB_TOKEN
+  exec "$(python_cmd)" -I scripts/tdx_bridge.py run
+fi
 if [[ ${1:-} == keys ]]; then
   unset FUYAO_API_KEY
   exec "$(python_cmd)" -I scripts/key_status.py
