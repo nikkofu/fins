@@ -1,4 +1,60 @@
 use super::*;
+
+fn role_label(role: &str) -> &str {
+    match role {
+        "chief" => "研究主管",
+        "market" => "市场行情",
+        "news" => "新闻分析",
+        "heat" => "市场热度",
+        "technical" => "技术分析",
+        "sentiment" => "市场情绪",
+        "capital" => "成交金额",
+        "strategy" => "次日策略",
+        "risk" => "风险分析",
+        "review" => "跟踪复盘",
+        "memory" => "研究档案",
+        other => other,
+    }
+}
+fn research_note(x: &V, d: &V) -> Vec<String> {
+    let role = x["name"].as_str().unwrap_or_default();
+    let note = val(&x["note"]);
+    let mut lines = vec![];
+    if role == "technical" && note.starts_with('{') {
+        if let Some(notes) = d["notes"].as_object() {
+            for (symbol, items) in notes {
+                let comments = rows(items)
+                    .iter()
+                    .map(clean)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !comments.is_empty() {
+                    lines.push(format!("{symbol}  {comments}"))
+                }
+            }
+        }
+    } else if matches!(role, "risk" | "strategy") && note.contains('[') {
+        let plan = &d["plan"];
+        for item in rows(&plan["plans"]) {
+            lines.push(format!(
+                "{}  突破 {} 时关注，先跌破 {} 则取消",
+                clean(&item["symbol"]),
+                val(&item["trigger"]),
+                val(&item["invalidate"])
+            ));
+        }
+        if lines.is_empty() {
+            lines.extend(rows(&plan["reasons"]).iter().map(clean));
+        }
+    } else if !note.is_empty() && note != "—" {
+        lines.push(note);
+    }
+    if lines.is_empty() {
+        lines.push("暂无分析结果".into())
+    }
+    lines
+}
+
 fn approval_lines(chief: &V) -> Vec<String> {
     let mut lines = Vec::new();
     let scope = &chief["scope"];
@@ -17,7 +73,7 @@ fn approval_lines(chief: &V) -> Vec<String> {
     }
     let state = if stamp(&chief["due"]).is_none_or(|at| now() >= at) || scope["day"] != date(now())
     {
-        "证据已过期"
+        "研究资料已过期"
     } else {
         match chief["decision"].as_str() {
             Some("approve") => "已批准研究",
@@ -32,7 +88,7 @@ fn approval_lines(chief: &V) -> Vec<String> {
         val(&scope["next"]),
         when(&chief["due"])
     ));
-    lines.push(format!("事件 {}   仅可在 CLI 确认", val(&chief["id"])));
+    lines.push(format!("事件 {}   请在终端命令行确认", val(&chief["id"])));
     lines.push(format!(
         "自选 {} 只   涨幅 {}% 至 {}%   上涨比例下限 {:.1}%   日内位置下限 {:.1}%",
         rows(&rules["symbols"]).len(),
@@ -67,15 +123,15 @@ impl App {
                 "↑ ↓ 或 j k 选择记录，Home / End 到首尾".into(),
                 "PgUp / PgDn 滚动详情，用量页 Enter 展开逐次调用".into(),
                 "用量页 w 七日汇总，r 重读。[ 前一天  ] 后一天  t 今天".into(),
-                "策略页 Enter 查看历史验证，v 切换训练段 / 留出段".into(),
-                "策略页 f 核对实验归档后的真实观察，r 重读，Esc 返回".into(),
+                "策略页 Enter 查看历史验证，v 切换训练期 / 样本外验证期".into(),
+                "策略页 f 查看策略确定后的实际表现，r 重读，Esc 返回".into(),
                 "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
-                "行情列表 n 或 Shift+A 加自选，Enter 保存，Esc 放弃。@ 或 F2 唤起单股对话。行情与图表 a 均线 e EMA b 布林 v 副图 c 清空。Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
+                "行情列表 n 加自选，Enter 保存，Esc 放弃。g 请 AI 分析。@ 或 F2 唤起单股对话。行情与图表 a 均线 e EMA b 布林 v 副图 c 清空。Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
                 "图内用 Home 看最早记录，End 跟随最新，Esc 返回".into(),
-                "行情或日 K 中按 i 核对来源、覆盖与有效时间，再按 i 返回".into(),
+                "行情或日 K 中按 i 查看来源、数据缺口和报价时间，再按 i 返回".into(),
                 "空格暂停或恢复本地刷新，r 立即刷新，q 退出".into(),
-                "每 3 秒检查本机 feed。退出不会终止后台采集或发起模型调用。".into(),
+                "每 3 秒检查行情更新。退出后后台服务继续运行。".into(),
             ];
             return p;
         }
@@ -85,7 +141,7 @@ impl App {
         if let Some(report) = &self.forward {
             p.head.push((
                 TEAL,
-                "T+1 前向观察   f / Esc 返回   r 重读   PgUp/Dn 滚动".into(),
+                "T+1 后续表现   f / Esc 返回   r 重读   PgUp/Dn 滚动".into(),
             ));
             if let Some(why) = report["error"].as_str() {
                 p.detail.push(why.into());
@@ -140,11 +196,11 @@ impl App {
                         ),
                     ));
                     if p.list.len() - 1 == selected {
-                        if let Some(note) = q["bridge"].as_str() {
-                            p.detail.push(format!("扶摇 · {note} · 未纳入本批策略"));
-                        }
+                        let time = stamp(&q["asof"])
+                            .map(|at| at.format("%m-%d %H:%M:%S").to_string())
+                            .unwrap_or_else(|| "—".into());
                         if w < 48 {
-                            p.detail.push(format!("{s}  逐股 {}", when(&q["asof"])));
+                            p.detail.push(format!("{s}  报价 {time}"));
                             p.detail.push(format!(
                                 "开 {}   昨收 {}",
                                 val(&q["open_price"]),
@@ -157,9 +213,8 @@ impl App {
                             ));
                         } else {
                             p.detail.push(format!(
-                                "{s}   最新 {}   逐股 {}",
-                                val(&q["last_price"]),
-                                when(&q["asof"])
+                                "{s}   最新 {}   报价 {time}",
+                                val(&q["last_price"])
                             ));
                             p.detail.push(format!(
                                 "开 {}   高 {}   低 {}   昨收 {}",
@@ -169,51 +224,37 @@ impl App {
                                 val(&q["prev_price"])
                             ));
                         }
-                        p.detail.push(format!(
-                            "日线 {}  {}",
-                            rows(&d["bars"][&s])
-                                .len()
-                                .min(self.window)
-                                .min(w.saturating_sub(14)),
-                            spark(&d["bars"][&s], self.window.min(w.saturating_sub(14)))
-                        ));
-                        let series = rows(&d["bars"][&s]);
-                        if let Some(ts) = series.last().and_then(|b| b[0].as_f64()) {
-                            let asof = stamp(&json!(ts as i64))
-                                .map(|t| t.format("%Y-%m-%d").to_string())
-                                .unwrap_or_default();
-                            p.detail.push(format!(
-                                "{} · 日线截至 {}  +/- 切换范围",
-                                d["dailySources"][&s]["label"]
-                                    .as_str()
-                                    .unwrap_or("历史缓存"),
-                                asof
-                            ));
-                        }
-                        let route = &d["dailySources"][&s];
-                        if let Some(provider) = route["provider"].as_str() {
-                            let evidence = if route["overlap"].as_u64().unwrap_or(0) > 0 {
-                                format!("开高低收核对 {} 日", val(&route["overlap"]))
-                            } else {
-                                "无有效重叠核对".to_owned()
-                            };
-                            p.detail.push(format!(
-                                "备用 {provider} · {evidence} · {}",
-                                val(&route["reason"])
-                            ));
-                            if let Some(dates) = sources::backup_dates(route) {
-                                p.detail.push(dates);
-                            }
-                            p.detail
-                                .push(format!("备用序列核验时间 {}", val(&route["checked"])));
-                        }
-                        if let Some(reason) = route["refresh"].as_str() {
-                            p.detail
-                                .push(format!("{reason} · 最近尝试 {}", val(&route["attempt"])));
-                        }
-                        p.detail.extend(chart::overview(self, &d["bars"][&s]));
                         p.detail.extend(self.market_evidence(q, w));
-                        p.detail.extend(rows(&d["notes"][&s]).iter().map(val));
+                        if !rows(&d["bars"][&s]).is_empty() {
+                            p.detail.push(format!(
+                                "日线 {}  {}",
+                                rows(&d["bars"][&s])
+                                    .len()
+                                    .min(self.window)
+                                    .min(w.saturating_sub(14)),
+                                spark(&d["bars"][&s], self.window.min(w.saturating_sub(14)))
+                            ));
+                            let series = rows(&d["bars"][&s]);
+                            if let Some(ts) = series.last().and_then(|b| b[0].as_f64()) {
+                                let asof = stamp(&json!(ts as i64))
+                                    .map(|t| t.format("%Y-%m-%d").to_string())
+                                    .unwrap_or_default();
+                                p.detail.push(format!(
+                                    "{} · 日线截至 {}  +/- 切换范围",
+                                    d["dailySources"][&s]["label"]
+                                        .as_str()
+                                        .unwrap_or("历史缓存"),
+                                    asof
+                                ));
+                            }
+                            p.detail.extend(chart::overview(self, &d["bars"][&s]));
+                        } else {
+                            p.detail.push("暂无日 K，按 i 查看数据来源".into());
+                        }
+                        if q["bridge"].is_null() {
+                            p.detail
+                                .extend(rows(&d["notes"][&s]).iter().skip(2).map(val));
+                        }
                     }
                 }
             }
@@ -236,7 +277,7 @@ impl App {
                 p.head.push((
                     BASE,
                     format!(
-                        "调用  {}   未知回执 {}   未归属 {}",
+                        "调用  {}   用量未知 {}   未分类 {}",
                         meter(u["calls"].as_u64().unwrap_or(0), get("budget")),
                         val(&u["unknown_receipts"]),
                         val(&u["unassigned_calls"])
@@ -282,7 +323,7 @@ impl App {
                 }
                 p.head.push((
                     DIM,
-                    "角色          CLI          调用   回执   未知     已知 Token".into(),
+                    "角色          工具         调用   已统计  未知   已知 Token".into(),
                 ));
                 for x in rows(&u["groups"]) {
                     let g = &x["usage"];
@@ -306,7 +347,7 @@ impl App {
                             x["model"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or("CLI 默认模型")
+                                .unwrap_or("默认模型")
                         ));
                         if self.expanded {
                             p.detail.push("调用明细 · 新到旧    Enter 返回".into());
@@ -382,8 +423,7 @@ impl App {
                                 val(&g["largest_excess"])
                             ));
                         } else if g["comparable"] == 0 {
-                            p.detail
-                                .push("没有同时具备预留和回执的调用，无法比较。".into());
+                            p.detail.push("暂无可比较的预计用量和实际用量。".into());
                         }
                         p.detail
                             .push("Enter 查看逐次调用。— 表示未知，缓存不重复计入。".into())
@@ -395,7 +435,7 @@ impl App {
                 p.head.push((
                     TEAL,
                     format!(
-                        "{}   运行 {}   并发上限 {}",
+                        "{}   正在分析 {} 项   最多同时运行 {} 项",
                         clean(&chief["event"]),
                         val(&a["running"]),
                         val(&a["limit"])
@@ -408,7 +448,7 @@ impl App {
                     p.head.push((GOLD, "离线状态无法确认正在运行的任务".into()));
                 }
                 if !a["items"].is_array() && a["error"].is_null() && self.connected {
-                    p.head.push((DIM, "等待本轮研究结果".into()))
+                    p.head.push((DIM, "正在等待最新分析".into()))
                 }
                 if let Some(e) = a["error"].as_str() {
                     p.head.push((RED, e.into()))
@@ -418,13 +458,17 @@ impl App {
                         BASE,
                         format!(
                             "{:<13} {:<11} {}",
-                            val(&x["name"]),
-                            val(&x["provider"]),
-                            val(&x["status"])
+                            role_label(x["name"].as_str().unwrap_or_default()),
+                            if x["provider"] == "rust" {
+                                "本地规则".into()
+                            } else {
+                                val(&x["provider"])
+                            },
+                            val(&x["status"]).replace("推理中", "正在分析")
                         ),
                     ));
                     if p.list.len() - 1 == selected {
-                        p.detail.push(val(&x["note"]));
+                        p.detail.extend(research_note(x, d));
                         if let Some(why) = x["reason"].as_str() {
                             p.detail.push(why.into());
                         }
@@ -434,7 +478,8 @@ impl App {
                                 val(&chief["goal"]),
                                 val(&chief["id"])
                             ));
-                            p.detail.push(format!("反证  {}", val(&chief["counter"])));
+                            p.detail
+                                .push(format!("需要留意  {}", val(&chief["counter"])));
                             p.detail.extend(approval_lines(chief));
                             if !chief["previous"].is_null() {
                                 p.detail.push(format!(
@@ -446,7 +491,7 @@ impl App {
                         }
                         if x["provider"] != "rust" {
                             p.detail.push(format!(
-                                "{}  ·  {}  ·  TTL {} s  ·  超时 {} s",
+                                "{}  ·  {}  ·  结果保留 {} 秒  ·  最长等待 {} 秒",
                                 x["model"]
                                     .as_str()
                                     .filter(|s| !s.is_empty())
@@ -454,7 +499,7 @@ impl App {
                                 x["thinking"]
                                     .as_str()
                                     .filter(|s| !s.is_empty())
-                                    .unwrap_or("默认推理"),
+                                    .unwrap_or("默认分析深度"),
                                 val(&x["ttl"]),
                                 val(&x["timeout"])
                             ));
@@ -466,7 +511,7 @@ impl App {
                         if let Some(answer) = x["last"]["answer"].as_str() {
                             if let Some(ts) = x["last"]["at"].as_i64() {
                                 p.detail.push(format!(
-                                    "回答时间 {}   本次证据可能已变化",
+                                    "回答时间 {}   行情可能已变化",
                                     when(&json!(ts.saturating_mul(1000)))
                                 ))
                             }
@@ -498,6 +543,9 @@ impl App {
                             .join(" · ")
                     ),
                 ));
+                if rows(&d["news"]).is_empty() {
+                    p.detail.push("暂无快讯，按 r 检查更新".into());
+                }
                 for n in rows(&d["news"]) {
                     p.list
                         .push((BASE, format!("{}   {}", when(&n[0]), val(&n[1]))));
@@ -508,7 +556,7 @@ impl App {
             }
             4 => {
                 p.head
-                    .push((TEAL, "主力净额  /  元   ·   日期级数据不是实时行情".into()));
+                    .push((TEAL, "主力净额  /  元   ·   按日统计，盘中可能延迟".into()));
                 for f in rows(&d["flows"]) {
                     if let Some(note) = f["notice"].as_str() {
                         p.head.push((GOLD, note.into()));
@@ -557,7 +605,7 @@ impl App {
                             if let Some(note) = f["refresh"].as_str() {
                                 p.detail.push(note.to_owned());
                                 p.detail.push(format!(
-                                    "本地检查 {}   本次请求 {}",
+                                    "上次检查 {}   查询时间 {}",
                                     clean(&f["checked"]).chars().take(19).collect::<String>(),
                                     val(&f["attempts"])
                                 ));
@@ -612,7 +660,7 @@ impl App {
                 p.head.push((
                     TEAL,
                     format!(
-                        "次日 {}   候选 {}  ·  仅研究   Enter 查看历史验证   b 简报   f 前向观察",
+                        "次日 {}   候选 {}  ·  仅供观察   Enter 查看历史验证   b 简报   f 查看后续表现",
                         val(&plan["next"]),
                         rows(&plan["plans"]).len()
                     ),
@@ -625,7 +673,7 @@ impl App {
                         if plan["recomputed"] == true {
                             "原计划 · 个股依据按当前设置重算"
                         } else {
-                            "按采集时设置 · 先核验全局条件"
+                            "先看收盘和市场条件，再看个股是否入选"
                         }
                         .into(),
                     ));
@@ -664,7 +712,7 @@ impl App {
                         }
                         if let Some(n) = x["position"].as_f64() {
                             p.detail.push(format!(
-                                "涨跌幅 {}%   日内位置 {:.2}%",
+                                "涨跌幅 {}%   在今日高低价之间的位置 {:.2}%",
                                 val(&x["gain"]),
                                 n * 100.
                             ))
@@ -711,7 +759,11 @@ impl App {
                 p.detail = vec![
                     format!("终端版本 {}   检查间隔 3 秒", env!("FINS_BUILD")),
                     format!("服务 {}   编译版本 {}", val(&d["status"]), val(&d["build"])),
-                    format!("首个样本 {}   最近 {}", val(&h["first"]), val(&h["last"])),
+                    format!(
+                        "开始记录 {}   最近更新 {}",
+                        val(&h["first"]),
+                        val(&h["last"])
+                    ),
                     format!(
                         "采集 {}  请求 {}  失败 {}",
                         val(&h["samples"]),
@@ -724,19 +776,19 @@ impl App {
                         val(&h["max_rss_kib"])
                     ),
                     format!(
-                        "滚动 24h · CLI 峰值 {} KiB   已测 {} 轮   采集耗时 P95 {} ms   降级 {}",
+                        "近 24 小时 · 模型工具内存峰值 {} KiB   已测 {} 轮   95% 的更新耗时不超过 {} 毫秒   数据不完整 {} 轮",
                         val(&h["cli_peak_kib"]),
                         val(&h["cli_measured_cycles"]),
                         val(&h["elapsed_p95_ms"]),
                         val(&h["degraded"])
                     ),
-                    format!("预计下次采集 {}", when(&d["due"])),
+                    format!("预计下次更新 {}", when(&d["due"])),
                     "── 独立采样窗口 · 与滚动统计分开核对".into(),
                 ];
                 p.detail.extend(self.coverage.clone());
                 p.detail.extend(records::requests::lines(h));
                 p.detail.push(
-                    "样本进度不代表验收通过。用 ./start.sh acceptance 查看命名窗口核验。".into(),
+                    "运行时长不能说明数据完整。用 ./start.sh acceptance 查看中断记录。".into(),
                 );
             }
         }

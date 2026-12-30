@@ -19,7 +19,8 @@ impl App {
                 _ => w / 2,
             });
         let detail_width = split.map_or(w, |n| w - n - 3);
-        let mut page = self.page(detail_width, self.index);
+        let initial_index = self.index;
+        let mut page = self.page(detail_width, initial_index);
         let connection = if self.demo_time.is_some() {
             if self.paused {
                 "演示 · 已暂停"
@@ -29,14 +30,23 @@ impl App {
         } else if self.paused {
             "已暂停"
         } else if !self.connected {
-            "离线缓存"
+            if self.data["quotes"]["item"].is_array() {
+                "离线 · 查看上次行情"
+            } else {
+                "未连接 · 暂无行情"
+            }
         } else if self.data["due"]
             .as_i64()
             .is_some_and(|ms| now().timestamp_millis() > ms.saturating_add(120000))
         {
-            "采集超期"
+            "更新延迟"
         } else {
-            self.data["status"].as_str().unwrap_or("已连接")
+            match self.data["status"].as_str() {
+                Some(s) if s.starts_with("采集失败") => "更新失败，显示上次行情",
+                Some(s) if s.starts_with("启动中") => "正在加载行情",
+                Some(s) => s,
+                None => "已连接",
+            }
         };
         frame.push(vec![(
             if connection == "已同步" {
@@ -53,7 +63,7 @@ impl App {
                     connection,
                     self.checked,
                     if self.connected && w >= 80 && !self.paused {
-                        format!("    下次采集 {}", when(&self.data["due"]))
+                        format!("    下次更新 {}", when(&self.data["due"]))
                     } else {
                         String::new()
                     }
@@ -73,7 +83,7 @@ impl App {
                     (
                         BASE,
                         format!(
-                            "调用 {}   未知回执 {}",
+                            "调用 {}   用量未知 {}",
                             val(&u["calls"]),
                             val(&u["unknown_receipts"])
                         ),
@@ -93,7 +103,7 @@ impl App {
                             }
                         ),
                     ),
-                    (DIM, "角色        CLI         调用   Token".into()),
+                    (DIM, "角色        工具         调用   Token".into()),
                 ];
                 if let Some(warning) = audit::warning(u) {
                     page.head.insert(
@@ -123,7 +133,7 @@ impl App {
                 page.head.push((
                     TEAL,
                     format!(
-                        "快照 {}   {}",
+                        "自选报价 {}   {}",
                         when(&self.data["quotes"]["timestamp"]),
                         clean(&self.data["plan"]["phase"])
                     ),
@@ -164,9 +174,22 @@ impl App {
                 "↓"
             };
             page.head.truncate(1);
+            if h >= 18
+                && let Some(leaders) = self.watch_leaders()
+            {
+                page.head.push((GOLD, leaders));
+            }
+            let action = if w >= 46 && self.demo_time.is_none() && !self.offline {
+                "   g 请 AI 分析"
+            } else {
+                ""
+            };
             page.head.push((
                 TEAL,
-                format!(" n 加自选  s {}{dir}  S 反向", watch::SORT[self.sort_key]),
+                format!(
+                    " n 加自选  s {}{dir}  S 反向{action}",
+                    watch::SORT[self.sort_key]
+                ),
             ));
             page.head
                 .push((DIM, format!("  {}", watch::table(&self.data, None, width))));
@@ -209,7 +232,9 @@ impl App {
                     .map(str::to_owned);
             }
             if let Some(&chosen) = matches.get(self.index) {
-                page.detail = self.page(detail_width, chosen).detail;
+                if chosen != initial_index {
+                    page.detail = self.page(detail_width, chosen).detail;
+                }
                 page.list = matches.iter().map(|&i| page.list[i].clone()).collect();
             } else if !query.is_empty() {
                 page.list.clear();
@@ -282,7 +307,7 @@ impl App {
                 let ink = if offset == 0 {
                     TEAL
                 } else if self.tab == 0
-                    && (value.starts_with("反例  ·") || value.starts_with("区间  低"))
+                    && (value.starts_with("市场风险  ·") || value.starts_with("区间  低"))
                 {
                     GOLD
                 } else {
@@ -475,7 +500,10 @@ mod tests {
             assert!(TABS.iter().all(|tab| labels.contains(tab)));
             assert!(frame.iter().flatten().any(|(_, s)| s.contains("90.0%")));
             assert_eq!(
-                frame.iter().flatten().any(|(_, s)| s.contains("研究任务")),
+                frame
+                    .iter()
+                    .flatten()
+                    .any(|(_, s)| s.contains("AI 研究进度")),
                 cols >= 110
             );
         }
@@ -493,7 +521,7 @@ mod tests {
             frame
                 .iter()
                 .flatten()
-                .any(|(_, s)| s.contains("逐股 06-12 15:10"))
+                .any(|(_, s)| s.contains("报价 06-12 15:10"))
         );
     }
 }

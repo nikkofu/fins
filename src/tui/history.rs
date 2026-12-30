@@ -316,12 +316,12 @@ impl App {
             6 => self.reload_windows(),
             7 => {
                 self.history = read_history(&self.day).unwrap_or_else(|_| {
-                    vec![json!({"type":"异常","error":"本地记录读取失败，请核验采集日志"})]
+                    vec![json!({"type":"异常","error":"本地记录读取失败，请检查更新记录"})]
                 });
                 self.closing = records::close(Some(&self.day)).unwrap_or_default();
                 if !self.closing.is_null() {
                     let mut item = followup::from_close(&self.closing, now())
-                        .unwrap_or_else(|_| json!({"phase":"跟踪证据不完整"}));
+                        .unwrap_or_else(|_| json!({"phase":"跟踪记录不完整"}));
                     item["type"] = json!("隔日复核");
                     item["at"] = self.closing["captured"].clone();
                     self.history.insert(0, item);
@@ -347,7 +347,7 @@ impl App {
             p.head.push((
                 GOLD,
                 format!(
-                    "收盘证据 {}   {}   下一交易日 {}   候选 {}",
+                    "收盘记录 {}   {}   下一交易日 {}   候选 {}",
                     history_time(&self.closing["captured"]),
                     clean(&self.closing["origin"]),
                     val(&self.closing["plan"]["next"]),
@@ -376,16 +376,16 @@ impl App {
                             val(&row["samples"])
                         ));
                         if let Some(reason) = row["reason"].as_str() {
-                            lines.push(format!("证据异常 · {reason}"));
+                            lines.push(format!("记录异常 · {reason}"));
                         }
                         if row["conflict"] == true {
-                            lines.push("证据冲突 · 请查原始快照和价格口径".into())
+                            lines.push("报价不一致，请检查原始行情和复权方式".into())
                         }
                         if row["sampling_gap"] == true {
                             lines.push("日线越界，轮询可能漏采".into())
                         }
                     }
-                    lines.push("仅核验观察记录，不能据此确定成交或双向越界先后。".into());
+                    lines.push("只记录触价情况。无法确认成交，也无法判断先突破还是先跌破。".into());
                     (
                         format!("{}  {}", val(&e["target_day"]), val(&e["phase"])),
                         TEAL,
@@ -437,7 +437,7 @@ impl App {
                     lines.push(format!("当时依据  {}", val(&e["input"])));
                     lines.push(format!("当时结论  {}", val(&e["answer"])));
                     if e["superseded"] == true {
-                        lines.push("输出到达时快照已失效".into())
+                        lines.push("收到回答时，行情已经过期".into())
                     }
                     (
                         format!(
@@ -474,7 +474,7 @@ impl App {
         let mut p = Page::default();
         let a = &self.account;
         p.head
-            .push((TEAL, "模拟账户  ·  只读  ·  不计费用与滑点".into()));
+            .push((TEAL, "模拟账户  ·  仅查看  ·  未扣交易费用和滑点".into()));
         if let Some(error) = a["error"].as_str() {
             p.head.push((RED, error.into()));
             return p;
@@ -548,7 +548,7 @@ impl App {
                 ));
                 if selected + 1 == p.list.len() {
                     p.detail.push(format!(
-                        "隔日规则下未锁定 {} 股，实际模拟操作仍需核验日历和价格",
+                        "按 T+1 规则可用 {} 股，模拟成交前还需确认交易日和价格",
                         qty.saturating_sub(locked)
                     ));
                     if let Some(x) = rows(&self.data["quotes"]["item"])
@@ -557,7 +557,7 @@ impl App {
                         && let Some(last) = x["last_price"].as_f64()
                     {
                         p.detail.push(format!(
-                            "最近报价 {last:.2} 元   参考市值 {:.2} 元   逐股时间 {}",
+                            "最近报价 {last:.2} 元   参考市值 {:.2} 元   报价时间 {}",
                             last * qty as f64,
                             when(&x["asof"])
                         ))

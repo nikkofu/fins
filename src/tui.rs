@@ -625,6 +625,15 @@ pub fn launch(mode: &str) -> Result<()> {
             app.scroll = 0;
             continue;
         }
+        if !app.help
+            && app.tab == 0
+            && k.code == Key::Char('g')
+            && !app.offline
+            && app.demo_time.is_none()
+        {
+            app.suggest_analysis();
+            continue;
+        }
         if !app.help && matches!(k.code, Key::Char('@') | Key::F(2)) {
             app.open_chat();
             continue;

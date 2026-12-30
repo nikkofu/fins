@@ -392,17 +392,20 @@ impl Inspection {
                 if app.paused { " · 暂停" } else { "" }
             ),
         )];
-        let back = "m 指标   i 来源   Enter / Esc 返回   q 退出";
+        let back = "m 指标   g 问 AI   i 来源   Enter / Esc 返回   q 退出";
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "日 K 窗口至少 36 × 14"));
             return finish(out, h, back);
         }
         let Some(bars) = candles(&data["bars"][symbol]) else {
-            out.push(simple(GOLD, "日线缺失或日期、价格、成交量无效"));
+            out.push(simple(
+                GOLD,
+                "暂无可用日 K · 按 Esc 返回行情，按 i 查看原因",
+            ));
             return finish(out, h, back);
         };
         let Some(idx) = self.index(&bars) else {
-            out.push(simple(GOLD, "定位日不在当前序列，按 End 恢复跟随"));
+            out.push(simple(GOLD, "找不到选中的交易日，按 End 回到最新一天"));
             return finish(out, h, back);
         };
         let quote = rows(&data["quotes"]["item"])
@@ -426,7 +429,7 @@ impl Inspection {
         };
         let source = format!("{label} · 不复权 · {n} 根 · {fixed}");
         let snapshot = format!(
-            "快照 {}  {}",
+            "报价 {}  {}",
             val(&quote["last_price"]),
             when(&quote["asof"])
         );

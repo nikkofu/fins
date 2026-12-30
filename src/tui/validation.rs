@@ -34,13 +34,13 @@ impl App {
         let r = &self.experiment;
         let mut p = Page::default();
         let (label, block) = if self.train {
-            ("训练段", &r["train"])
+            ("训练期", &r["train"])
         } else {
-            ("留出段", &r["holdout"])
+            ("样本外验证期", &r["holdout"])
         };
         p.head.push((
             TEAL,
-            format!("历史验证 · {label}    v 切换区间    f 前向观察    Enter 返回"),
+            format!("历史验证 · {label}    v 切换区间    f 后续表现    Enter 返回"),
         ));
         if let Some(error) = r["error"].as_str() {
             p.head.push((RED, error.into()));
@@ -56,7 +56,7 @@ impl App {
         p.head.push((
             BASE,
             format!(
-                "{} – {}   信号 {}   未进入 {}   未配对 {}   成交假设 {}",
+                "{} – {}   信号 {}   未买入 {}   结果未知 {}   完成模拟 {}",
                 val(&block["first"]),
                 val(&block["last"]),
                 val(&block["signals"]),
@@ -80,7 +80,7 @@ impl App {
         p.head.push((
             DIM,
             format!(
-                "每边费用 {} bp   滑点 {} bp   样本缺失 {} 个窗口",
+                "单边费用 {} 基点   滑点 {} 基点   样本缺失 {} 个窗口",
                 val(&r["fee_bps"]),
                 val(&r["slippage_bps"]),
                 val(&block["missing"])
@@ -171,7 +171,8 @@ impl App {
             p.detail.push(format!("实验编号 {id}"))
         }
         if !self.train && (r["verified"] == true || self.demo_time.is_some()) {
-            p.detail.push("留出段 · 按入场月核对（日等权）".into());
+            p.detail
+                .push("样本外验证期 · 按入场月核对（日等权）".into());
             for m in crate::validation::months(block).iter().rev() {
                 p.detail.push(format!(
                     "{}   {} 笔 / {} 天   相对基准 {:+.3} 个百分点",

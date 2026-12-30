@@ -30,7 +30,7 @@ fn quote_summary(quote_rows: &[V]) -> String {
     }
     let total = quote_rows.len();
     format!(
-        "  量价齐全 {}/{}    涨 {up}   平 {flat}   跌 {down}",
+        "  有报价 {}/{}    涨 {up}   平 {flat}   跌 {down}",
         up + flat + down,
         total
     )
@@ -87,18 +87,18 @@ impl App {
         ];
         if free >= 6 {
             extra.push((DIM, String::new()));
-            extra.push(section("3  研究任务", width));
+            extra.push(section("AI 研究进度", width));
             if let Some(board) = self.current_board() {
                 let items = rows(&board["items"]);
                 let queued = items.iter().filter(|row| row["status"] == "排队").count();
                 extra.push((
                     BASE,
-                    format!("  Chief  ·  {}", clean(&board["chief"]["event"])),
+                    format!("  关注重点  ·  {}", clean(&board["chief"]["event"])),
                 ));
                 extra.push((
                     BASE,
                     format!(
-                        "  角色 {}   推理中 {}   排队 {queued}   日调用 {}/{}",
+                        "  研究任务 {}   分析中 {}   排队 {queued}   今日调用 {}/{}",
                         items.len(),
                         val(&board["running"]),
                         val(&board["calls"]),
@@ -113,7 +113,7 @@ impl App {
                     } else if !self.connected {
                         "  离线回看，任务状态未知"
                     } else {
-                        "  未取得同批有效任务，按 7 查看运行情况"
+                        "  暂无最新分析，按 3 查看研究进度"
                     }
                     .into(),
                 ));
@@ -121,7 +121,7 @@ impl App {
         }
         if free >= extra.len() + 4 {
             extra.push((DIM, String::new()));
-            extra.push(section("4  快讯与热度", width));
+            extra.push(section("快讯与热度", width));
             let local_day = date(self.reference_time());
             let label = |v: &V| {
                 stamp(v)
@@ -174,7 +174,7 @@ impl App {
                 }
             }
             if rows(&d["news"]).is_empty() {
-                extra.push((DIM, "  本批无快讯".into()));
+                extra.push((DIM, "  暂无新消息".into()));
             }
         }
         extra.truncate(free);
@@ -182,45 +182,148 @@ impl App {
     }
 
     pub(super) fn market_evidence(&self, q: &V, width: usize) -> Vec<String> {
-        let d = &self.data;
-        let p = &d["plan"];
+        let t = self.reference_time();
+        let p = &self.data["plan"];
+        let (_, why) = sources::validity(&self.data, q, t);
         let mut out = vec![];
-        let (_, why) = sources::validity(d, q, self.reference_time());
-        let mode = if self.demo_time.is_some() {
-            "演示"
-        } else if !self.connected {
-            "离线"
-        } else {
-            "扶摇"
+        if self.paused {
+            out.push("刷新已暂停，按空格继续".into());
+        } else if self.offline
+            || (!self.connected && self.demo_time.is_none() && q["bridge"].is_null())
+        {
+            out.push("正在查看上次保存的行情".into());
+        } else if why != sources::RECENT {
+            out.push(why.into());
+        }
+        let Some((price, gain, hi, lo, _)) = screen::valid_bar(q) else {
+            return out;
         };
-        out.push(format!("{mode} · {why}"));
         if let Some(line) = band(q, width) {
             out.push(line);
         }
-        if let Some(screen) = rows(&p["screens"])
+        if let Some(pick) = rows(&p["plans"])
             .iter()
-            .find(|row| row["symbol"] == q["thscode"])
+            .find(|x| x["symbol"] == q["thscode"] && q["bridge"].is_null())
         {
-            let mode = if p["recomputed"] == true {
-                "按当前参数重算"
-            } else {
-                "采集时筛选"
-            };
-            out.push(format!("{mode}  ·  {}", clean(&screen["reason"])));
-        }
-        if let Some(board) = self.current_board() {
-            let chief = &board["chief"];
-            if let Some(counter) = chief["counter"].as_str() {
-                out.push(format!("反例  ·  {counter}"));
+            out.push(format!(
+                "{} 观察 · 突破 {}，先跌破 {} 则取消",
+                val(&p["next"]),
+                val(&pick["trigger"]),
+                val(&pick["invalidate"])
+            ));
+        } else if !self.paused
+            && !self.offline
+            && sources::intraday(&self.data, q, t)
+            && (self.connected || q["bridge"].is_string())
+        {
+            if let Some((_, reason)) = screen_hint(q, &p["rules"]) {
+                out.push(reason);
             }
+        } else if let Some(x) = rows(&p["screens"])
+            .iter()
+            .find(|x| x["symbol"] == q["thscode"] && q["bridge"].is_null())
+        {
+            out.push(format!("当时的筛选结果 · {}", clean(&x["reason"])));
+        }
+        if price < hi && hi > lo {
+            out.push(format!(
+                "较日高回落 {:.2}%   当日涨跌 {gain:+.2}%",
+                (hi - price) * 100. / hi
+            ));
+        } else if price == hi && hi > lo {
+            out.push("现价为当日最高价".into());
+        }
+        if q["bridge"].is_string() {
+            out.push("尚未列入次日观察计划".into());
+        }
+        if self.demo_time.is_none() && !self.offline {
+            out.push("g 请 AI 分析走势和风险   i 查看来源".into());
+        }
+        if q["bridge"].is_null()
+            && let Some(board) = self.current_board()
+            && let Some(counter) = board["chief"]["counter"].as_str()
+        {
+            out.push(format!("市场风险  ·  {counter}"));
         }
         out
     }
+
+    pub(super) fn watch_leaders(&self) -> Option<String> {
+        if !self.connected || self.paused || self.offline || self.demo_time.is_some() {
+            return None;
+        }
+        let d = &self.data;
+        let t = self.reference_time();
+        let mut names = vec![];
+        for q in rows(&d["quotes"]["item"]) {
+            if sources::intraday(d, q, t)
+                && screen_hint(q, &d["plan"]["rules"]).is_some_and(|x| x.0)
+            {
+                names.push(clean(&q["thscode"]));
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let count = names.len();
+        names.truncate(3);
+        Some(format!(
+            "盘中符合个股条件 {count} 只 · {} · 待收盘确认",
+            names.join("  ")
+        ))
+    }
+}
+
+fn screen_hint(q: &V, rules: &V) -> Option<(bool, String)> {
+    let (price, gain, hi, lo, _) = screen::valid_bar(q)?;
+    let (min, max, limit) = (
+        rules["min_gain"].as_f64()?,
+        rules["max_gain"].as_f64()?,
+        rules["min_position"].as_f64()?,
+    );
+    if gain < min {
+        return Some((
+            false,
+            format!("涨幅还差 {:.2} 个百分点才到 {min:.2}%", min - gain),
+        ));
+    }
+    if gain > max {
+        return Some((false, format!("涨幅超过选股上限 {max:.2}%")));
+    }
+    let Some(pos) = screen::position(price, hi, lo) else {
+        return Some((false, "今天还没有高低价差，暂不筛选".into()));
+    };
+    if pos < limit {
+        return Some((
+            false,
+            format!(
+                "涨幅达标，按当前高低价还需涨到 {:.2} 元",
+                ((lo + limit * (hi - lo)) * 100. - 1e-8).ceil() / 100.
+            ),
+        ));
+    }
+    Some((true, "涨幅和价格位置符合条件，待收盘确认".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fresh_watchlist_analysis_explains_both_sides() {
+        let t: Time = "2026-12-30T10:00:00+08:00".parse().unwrap();
+        let d = json!({"plan":{"open":true,"day":date(t)}});
+        let rules = json!({"min_gain":0.5,"max_gain":4.0,"min_position":0.75});
+        let mut q = json!({"bridge":"补取","asof":t.timestamp_millis(),"thscode":"X","last_price":11,"high_price":12,"low_price":10,"volume":3,"price_change_ratio_pct":2});
+        assert!(sources::intraday(&d, &q, t));
+        assert!(!sources::intraday(&d, &q, t + Duration::minutes(5)));
+        assert!(screen_hint(&q, &rules).unwrap().1.contains("11.50"));
+        q["last_price"] = json!(11.5);
+        assert!(screen_hint(&q, &rules).unwrap().0);
+        q["price_change_ratio_pct"] = json!(6);
+        assert!(!screen_hint(&q, &rules).unwrap().0);
+        q["volume"] = json!(0);
+        assert!(screen_hint(&q, &rules).is_none());
+    }
     #[test]
     fn range_validity_and_unavailable_agent_states() {
         let t = showcase::time();
@@ -247,7 +350,7 @@ mod tests {
         assert!(
             !app.market_extras(54, 20)
                 .iter()
-                .any(|(_, s)| s.contains("推理中"))
+                .any(|(_, s)| s.contains("分析中"))
         );
         app.data["agents"]["captured"] = app.data["captured"].clone();
         app.demo_time = None;

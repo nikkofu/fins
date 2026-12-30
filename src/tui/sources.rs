@@ -28,25 +28,55 @@ fn age(value: &V, now: Time) -> String {
     format!("{} · {distance}前", at.format("%m-%d %H:%M:%S"))
 }
 
+pub(super) const RECENT: &str = "盘中报价，最近 5 分钟内更新";
+
+pub(super) fn intraday(d: &V, q: &V, t: Time) -> bool {
+    let plan = &d["plan"];
+    let extra = q["bridge"].is_string();
+    t.hour() < 15
+        && plan["open"] == true
+        && plan["day"] == date(t)
+        && screen::valid_bar(q).is_some()
+        && stamp(&q["asof"]).is_some_and(|at| session::fresh(t, at))
+        && (extra
+            || (plan["quote_state"] != "awaiting_open"
+                && d["status"] == "已同步"
+                && stamp(&d["due"]).is_some_and(|due| due > t)))
+}
+
 pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
-    if row["bridge"].is_string() {
-        return (GOLD, "独立补取，非整批确认报价");
+    let extra = row["bridge"].is_string();
+    if extra && row["last_price"].is_null() {
+        return (
+            GOLD,
+            match row["bridge"].as_str() {
+                Some("待取价") => "正在获取报价…",
+                Some("日额度耗尽") => "今天的行情查询次数已用完",
+                Some("行情密钥缺失或无效") => "无法查询行情，请检查行情服务的 API 密钥",
+                Some("当前接口权限不足") => "当前账号无权查看这只股票的行情",
+                Some("来源数据尚未就绪") => "还没有有效报价，稍后自动重试",
+                _ => "暂时无法获取报价，稍后自动重试",
+            },
+        );
     }
     let p = &snapshot["plan"];
     let Some(at) = stamp(&row["asof"]) else {
-        return (GOLD, "缺少逐股时间");
+        return (GOLD, "报价时间未知");
     };
     if at > t + Duration::seconds(10) {
-        return (RED, "逐股时间异常");
+        return (RED, "报价时间异常");
     }
-    if p["quote_state"] == "awaiting_open" {
-        return (GOLD, "盘前快照无有效报价");
+    if !extra && p["quote_state"] == "awaiting_open" {
+        return (GOLD, "等待开盘报价");
     }
     if screen::valid_bar(row).is_none() {
         return (GOLD, "价格或成交量无效");
     }
-    if p["day"] != date(t) || date(at) != date(t) {
+    if date(at) != date(t) {
         return (GOLD, "历史报价，不能视为今日行情");
+    }
+    if p["day"] != date(t) {
+        return (GOLD, "今天的交易日历尚未确认");
     }
     if p["open"] != true {
         return (
@@ -58,15 +88,16 @@ pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) 
             },
         );
     }
-    if snapshot["status"]
-        .as_str()
-        .is_some_and(|s| s.starts_with("采集失败"))
-        || stamp(&snapshot["due"]).is_some_and(|due| due <= t)
+    if !extra
+        && (snapshot["status"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("采集失败"))
+            || stamp(&snapshot["due"]).is_some_and(|due| due <= t))
     {
-        return (GOLD, "采集失败或已到刷新时间");
+        return (GOLD, "行情更新延迟，请留意报价时间");
     }
-    if p["confirmed"] == true && at.hour() >= 15 && t.hour() >= 15 {
-        return (TEAL, "已确认收盘快照");
+    if !extra && p["confirmed"] == true && at.hour() >= 15 && t.hour() >= 15 {
+        return (TEAL, "收盘价已确认");
     }
     if !session::trading(t) {
         return (GOLD, "当前非交易时段");
@@ -74,7 +105,7 @@ pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) 
     if !session::fresh(t, at) {
         return (GOLD, "报价已过期或不在交易时段");
     }
-    (TEAL, "逐股报价处于盘中时效内")
+    (TEAL, RECENT)
 }
 
 impl App {
@@ -150,7 +181,7 @@ impl App {
             (
                 BASE,
                 format!(
-                    "逐股就绪 {}   价格与时间齐全 {valid}/{}",
+                    "本股更新 {}   价格与时间齐全 {valid}/{}",
                     age(&q["asof"], t),
                     quotes.len()
                 ),
@@ -158,11 +189,11 @@ impl App {
             (
                 BASE,
                 format!(
-                    "批次最早 {}   本机采集 {captured}",
+                    "自选最早报价 {}   本机更新 {captured}",
                     when(&data["quotes"]["timestamp"])
                 ),
             ),
-            (DIM, "就绪时间不能证明最后一笔交易发生在该时刻。".into()),
+            (DIM, "报价时间与最后成交时间可能不同。".into()),
         ];
         let route = &data["dailySources"][symbol];
         let bars = rows(&data["bars"][symbol]);
@@ -190,7 +221,7 @@ impl App {
             lines.push((
                 BASE,
                 format!(
-                    "备用 {provider} · 四价重叠 {} 日 · {}",
+                    "备用 {provider} · 开高低收核对 {} 日 · {}",
                     val(&route["overlap"]),
                     val(&route["reason"])
                 ),
@@ -200,7 +231,7 @@ impl App {
             }
             lines.push((
                 DIM,
-                format!("本机核验 {} · 日级延迟未知", val(&route["checked"])),
+                format!("上次检查 {} · 日线可能延迟", val(&route["checked"])),
             ));
         }
         if let Some(reason) = route["refresh"].as_str() {
@@ -228,7 +259,7 @@ impl App {
         lines.push((
             DIM,
             format!(
-                "与报价批次比较 · {}",
+                "对照自选报价时间 · {}",
                 breadth::context(data, up, quotes.len())
             ),
         ));
@@ -253,7 +284,7 @@ impl App {
                 age(&data["heatTime"], t)
             ),
         ));
-        lines.push((TEAL, "05  资金流  /  独立来源 · 不进入自动推理".into()));
+        lines.push((TEAL, "05  资金流  /  单独展示，AI 不会自动使用".into()));
         if rows(&data["flows"]).is_empty() {
             lines.push((DIM, "无可用资金数据。成交额不能替代净流入。".into()));
         }
@@ -356,7 +387,7 @@ mod tests {
         row["asof"] = json!((t + Duration::seconds(11)).timestamp_millis());
         assert_eq!(validity(&snapshot, &row, t).0, RED);
         row["asof"] = V::Null;
-        assert!(validity(&snapshot, &row, t).1.contains("缺少"));
+        assert!(validity(&snapshot, &row, t).1.contains("未知"));
     }
     #[test]
     fn demo_stays_isolated_and_restores_selection() {

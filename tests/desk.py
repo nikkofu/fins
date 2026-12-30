@@ -24,7 +24,7 @@ function listTest(){
  mission.due=Date.now()-10;freshness();
  assert($('#scope').textContent.includes('已过期'));
  showAgents({...board,items:[{name:'sentiment',provider:'agy',status:'连续失败冷却',reason:'本次不预留',note:'测试',reserve_tokens:12000}]});
- assert($('#roles').textContent.includes('本次不预留'));
+ assert($('#roles').textContent.includes('本次不预留') && $('#roles').textContent.includes('市场情绪'));
  assert($('#roles').textContent.includes('单次预留 12000 Token'));
  showAgents(null);
  document.querySelectorAll('#watch button')[1].click();
@@ -64,6 +64,7 @@ function listTest(){
     hot:['保留热榜'],news:[[Date.now(),'保留快讯']]};
  update(before);draw();
  assert($('#phase').textContent.includes('等待有效报价'));
+ assert($('#quoteAt').textContent.includes('报价')&&!$('#provenance').open);
  assert($('#price').textContent==='—' && $('#pct').textContent==='—');
  assert($('#hot').textContent.includes('保留热榜') && $('#news').textContent.includes('保留快讯'));
  assert(before.quotes.item[0].last_price===0 && bars.length===150);

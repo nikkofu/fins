@@ -120,9 +120,7 @@ fn exercise() -> Result<()> {
     );
     let screen = tui::test_page(pre_feed, 0);
     assert!(
-        !screen.contains("最新 0")
-            && screen.contains("盘前快照无有效报价")
-            && screen.contains("最新 —")
+        !screen.contains("最新 0") && screen.contains("等待开盘报价") && screen.contains("最新 —")
     );
     assert!(!std::path::Path::new("state/20261225-close.json").exists());
     // Pre-close, valid close, network failure, resumed next session and close.

@@ -179,10 +179,10 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
             c.symbols.len()
         );
         report += &format!(
-            "{}  下一交易日 {}  快照时差 {:+} 秒  上涨比例 {:.0}% / 要求 {:.0}%\n",
+            "{}  下一交易日 {}  最早报价距现在 {} 秒  上涨比例 {:.0}% / 要求 {:.0}%\n",
             phase,
             next.unwrap_or("未知"),
-            (ts - t).num_seconds(),
+            (t - ts).num_seconds(),
             value * 100.,
             c.min_breadth * 100.
         );
@@ -217,7 +217,13 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
         if ready {
             report += "无符合条件的标的\n"
         } else {
-            report += &format!("仅观察 · {}\n", reasons.join("、"))
+            report += &format!(
+                "暂不生成次日计划 · {}\n",
+                reasons
+                    .join("、")
+                    .replace("等待15:00后收盘快照", "等待 15:00 后确认收盘价")
+                    .replace("逐股时间未确认", "部分股票的报价时间尚未确认")
+            )
         }
     }
     report += "\n热榜  ";
@@ -236,7 +242,12 @@ fn analyze(c: &Config, d: &V, t: Time) -> Result<(String, V)> {
     }
     for n in ["calendar", "hot", "news"] {
         if !d[n]["error"].is_null() {
-            report += &format!("{n} 不可用 {}\n", d[n]["error"])
+            let name = match n {
+                "calendar" => "交易日历",
+                "news" => "快讯",
+                _ => "热榜",
+            };
+            report += &format!("{name} 暂不可用 {}\n", d[n]["error"])
         }
     }
     let mut plan = json!({"day":day,"next":next,"plans":plans,"screens":screens,"rules":screen::rules(c),"breadth":breadth,"open":open,"confirmed":confirmed,"reasons":reasons,"delay":delay,"phase":phase});
@@ -282,7 +293,7 @@ fn process_snapshot(c: &Config, d: V, t: Time) -> Result<(String, session::Timin
         save(&format!("state/{day}-close.json"), &json!({"captured":t.to_rfc3339(),"plan":plan,"quotes":q,"calendar":d["calendar"]["item"],"build":env!("FINS_BUILD")}).to_string())?;
         save("state/signals.json", &plan.to_string())?;
     }
-    report += "快照时间取逐股请求最早值，数据就绪时间不代表最后成交。仅研究，无订单。\n";
+    report += "行情时间取自选股中最早的报价时间，可能与成交时间不同。仅供研究，不会下单。\n";
     save(
         &format!("state/{day}.json"),
         &json!({"captured":t.to_rfc3339(),"inputs":d,"plan":plan,"report":report}).to_string(),
@@ -439,7 +450,7 @@ fn main() -> Result<()> {
             let t = match stored["captured"].as_str() {
                 Some(x) => x.parse()?,
                 None => {
-                    outln!("旧版记录缺少采集时间，按快照时间重算");
+                    outln!("旧记录缺少更新时间，改用报价时间重算");
                     stamp(&stored["inputs"]["quotes"]["timestamp"]).ok_or("缺少时间")?
                 }
             };
@@ -462,7 +473,7 @@ fn main() -> Result<()> {
                         if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                             out_text!("\x1b[2J\x1b[H")
                         }
-                        if !output::write(format_args!("{r}下次采集约 {seconds} 秒后"), true)?
+                        if !output::write(format_args!("{r}下次更新约 {seconds} 秒后"), true)?
                         {
                             break;
                         }
@@ -470,7 +481,7 @@ fn main() -> Result<()> {
                         delay = seconds
                     }
                     Err(e) => {
-                        eprintln!("{} 采集失败，旧快照已失效 {e}", now());
+                        eprintln!("{} 行情更新失败，请勿依赖旧报价 {e}", now());
                         delay = retry.failed(
                             now(),
                             c.interval_seconds,

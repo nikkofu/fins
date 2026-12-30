@@ -67,7 +67,7 @@ pub(super) fn page(report: &V, selected: usize) -> Page {
     }
     p.head.push((
         DIM,
-        "角色        CLI        推理档位    调用   可用   回执".into(),
+        "角色        工具       分析深度    调用   可用   已统计".into(),
     ));
     for (index, row) in rows(&report["groups"]).iter().enumerate() {
         let g = &row["usage"];
@@ -79,7 +79,7 @@ pub(super) fn page(report: &V, selected: usize) -> Page {
         let model = row["model"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or("CLI 默认模型");
+            .unwrap_or("默认模型");
         p.list.push((
             if g["unknown"] == 0 && g["failed"] == 0 {
                 BASE
@@ -106,12 +106,12 @@ pub(super) fn page(report: &V, selected: usize) -> Page {
                 val(&row["provider"])
             ),
             format!(
-                "已报 {} Token   其中零用量回执 {} 笔",
+                "已报 {} Token   其中报告用量为零 {} 笔",
                 val(&g["reported_total"]),
                 val(&g["zero_receipts"])
             ),
             format!(
-                "可用回答 {}   其中有回执 {}   单次峰值 {}",
+                "可用回答 {}   其中用量已知 {}   单次峰值 {}",
                 val(&g["usable"]),
                 val(&g["usable_receipts"]),
                 val(&g["usable_peak"])
@@ -124,7 +124,7 @@ pub(super) fn page(report: &V, selected: usize) -> Page {
                 val(&g["unfinished"])
             ),
             format!(
-                "全部回执峰值 {}   未知用量 {} 笔",
+                "全部记录中的用量峰值 {}   未知用量 {} 笔",
                 val(&g["peak_tokens"]),
                 val(&g["unknown"])
             ),
@@ -140,7 +140,7 @@ pub(super) fn page(report: &V, selected: usize) -> Page {
         p.detail.push("没有可分组的调用记录。".into());
     }
     p.detail
-        .push("按上海启动日统计，含后续结算。缺回执不作零消耗。".into());
+        .push("按上海启动日统计，含后续结算。缺少用量记录时不按零计算。".into());
     for day in rows(&report["days"]) {
         let label = match day["state"].as_str() {
             Some("absent") => "无账本",
