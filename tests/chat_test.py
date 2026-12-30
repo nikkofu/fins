@@ -31,11 +31,15 @@ class Chat(unittest.TestCase):
 test -z "$FUYAO_API_KEY" || exit 1
 case "$*" in
  *000002.SZ*) exit 1;;
+ *--session*'"team":true'*) exit 1;;
+ *'"team":true'*) msg=TEAM;;
+ *--session*third*) case "$*" in *REMEMBERED*) exit 1;; *) msg=RESUMED_OK;; esac;;
+ *third*) exit 1;;
  *second*first*|*first*second*) msg=REMEMBERED;;
  *tool_result*) msg=RESEARCH_OK;;
  *) msg=/history;;
 esac
-printf '{"type":"text","part":{"text":"%s"}}\\n' "$msg"
+printf '{"type":"text","part":{"sessionID":"ses_Test123456789","text":"%s"}}\\n' "$msg"
 """)
             mock.chmod(0o700)
             (root/"chat.toml").write_text((ROOT/"examples/chat.toml").read_text().split("[market]")[0]+f'cli = "{mock}"\n')
@@ -63,9 +67,14 @@ printf '{"type":"text","part":{"text":"%s"}}\\n' "$msg"
                 see(b"second\r","REMEMBERED")
                 see(b"/stock 000002.SZ\r","FINS  /  000002.SZ")
                 see(b"/stock 601398.SH\r","FINS  /  601398.SH")
+                see(b"/pin testnote\r","本股长期备注")
                 see(b"/save\r","本股对话已保存")
                 see(b"/clear\r","本股会话已清空")
+                see(b"/model\r","flash-free")
                 see(b"/resume\r","已恢复为历史对话")
+                see(b"/pin\r","本股备注  testnote")
+                see(b"third\r","RESUMED_OK")
+                see(b"/reset\r","已解除当前原生绑定")
                 see(b"/team test\r","第 4 次推理")
                 see(b"\x1b","q 退出")
                 see(b"j\r","日 K")

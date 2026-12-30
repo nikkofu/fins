@@ -318,23 +318,99 @@ pub(crate) fn chat_routes() -> Result<Vec<ChatRoute>> {
     });
     Ok(routes)
 }
+pub(crate) fn valid_session(provider: &str, id: &str) -> bool {
+    let uuid = id.len() == 36
+        && id.bytes().enumerate().all(|(n, b)| {
+            if matches!(n, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        });
+    match provider {
+        "opencode" => id.strip_prefix("ses_").is_some_and(|s| {
+            (10..=96).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        }),
+        "codex" | "agy" => uuid,
+        _ => false,
+    }
+}
+fn session_id(provider: &str, raw: &str) -> Option<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    let events = if provider == "agy" {
+        vec![raw]
+    } else {
+        raw.lines().collect()
+    };
+    for line in events {
+        let Ok(v) = serde_json::from_str::<V>(line) else {
+            continue;
+        };
+        let fields: &[&str] = match provider {
+            "opencode" => &["/sessionID", "/part/sessionID"],
+            "codex" if v["type"] == "thread.started" => &["/thread_id"],
+            "agy" => &["/conversation_id", "/conversationId", "/conversationID"],
+            _ => &[],
+        };
+        for field in fields {
+            if let Some(id) = v.pointer(field).and_then(V::as_str) {
+                if !valid_session(provider, id) {
+                    return None;
+                }
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    if ids.len() == 1 {
+        ids.pop_first()
+    } else {
+        None
+    }
+}
+fn session_args(r: &Route, id: Option<&str>) -> Result<Vec<String>> {
+    let mut v = chat_args(r);
+    if r.provider == "codex" {
+        v.retain(|s| s != "--ephemeral");
+    }
+    if let Some(id) = id {
+        if !valid_session(&r.provider, id) {
+            return Err("会话编号无效".into());
+        }
+        match r.provider.as_str() {
+            "opencode" => v.extend(["--session".into(), id.into()]),
+            "codex" => v.extend(["resume".into(), id.into()]),
+            "agy" => {
+                v.pop();
+                v.extend(["--conversation".into(), id.into(), "-p".into()]);
+            }
+            _ => return Err("不支持续聊".into()),
+        }
+    }
+    Ok(v)
+}
 impl ChatRoute {
+    pub fn binding(&self, symbol: &str, role: usize) -> String {
+        let r = &self.1;
+        json!([symbol, role, r.provider, r.model, r.thinking, r.cli]).to_string()
+    }
     pub fn ask(
         &self,
         prompt: &str,
         cancel: &std::sync::atomic::AtomicBool,
+        session: &mut Option<String>,
     ) -> Result<provider::Reply> {
-        invoke_with("stock-chat", &self.1, prompt, Some(cancel))
+        invoke_with("stock-chat", &self.1, prompt, Some(cancel), Some(session))
     }
 }
 fn invoke(role: &str, r: &Route, evidence: &str) -> Result<provider::Reply> {
-    invoke_with(role, r, evidence, None)
+    invoke_with(role, r, evidence, None, None)
 }
 fn invoke_with(
     role: &str,
     r: &Route,
     evidence: &str,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut session: Option<&mut Option<String>>,
 ) -> Result<provider::Reply> {
     let dir = env::temp_dir().join(format!(
         "fins-{}-{}-{}",
@@ -368,7 +444,11 @@ fn invoke_with(
             .env("PWD", &dir)
             .process_group(0)
             .args(if cancel.is_some() {
-                chat_args(r)
+                if let Some(slot) = session.as_ref() {
+                    session_args(r, slot.as_deref())?
+                } else {
+                    chat_args(r)
+                }
             } else {
                 args(r)
             })
@@ -401,6 +481,13 @@ fn invoke_with(
                 } else {
                     None
                 };
+                if let Some(slot) = session.as_mut() {
+                    let found = session_id(&r.provider, &raw);
+                    if slot.is_some() && found.is_some() && **slot != found {
+                        return Err("会话返回编号不符".into());
+                    }
+                    **slot = found;
+                }
                 return Ok(provider::decode(
                     &r.provider,
                     status.success(),
@@ -1542,4 +1629,46 @@ fn pending_latest_wins() {
     let snapshot = json!({"plan":{"day":date(t)},"due":t.timestamp_millis()+1000});
     assert!(current(&snapshot, t));
     assert!(!current(&snapshot, t + Duration::seconds(1)));
+}
+
+#[test]
+fn exact_native_chat_handles() {
+    let uuid = "12345678-1234-1234-1234-123456789abc";
+    let oc = "ses_1234567890Example";
+    let routes: Map<String, Route> = toml::from_str(include_str!("../examples/chat.toml")).unwrap();
+    for (name, field, id) in [
+        ("news", "--session", oc),
+        ("market", "resume", uuid),
+        ("sentiment", "--conversation", uuid),
+    ] {
+        let r = &routes[name];
+        let args = session_args(r, Some(id)).unwrap();
+        assert!(args.windows(2).any(|w| w[0] == field && w[1] == id));
+        assert!(
+            !args
+                .iter()
+                .any(|v| matches!(v.as_str(), "--last" | "--continue" | "--ephemeral"))
+        );
+        assert!(session_args(r, Some("--last")).is_err());
+    }
+    assert_eq!(
+        session_id(
+            "codex",
+            &json!({"type":"thread.started","thread_id":uuid}).to_string()
+        )
+        .as_deref(),
+        Some(uuid)
+    );
+    assert_eq!(
+        session_id("agy", &json!({"conversation_id":uuid}).to_string()).as_deref(),
+        Some(uuid)
+    );
+    assert!(
+        session_id(
+            "opencode",
+            &json!({"sessionID":oc,"part":{"sessionID":"ses_1234567890other"}}).to_string()
+        )
+        .is_none()
+    );
+    assert!(session_id("opencode", &json!({"text":oc}).to_string()).is_none());
 }
