@@ -29,6 +29,8 @@ impl App {
             }
         } else if self.paused {
             "已暂停"
+        } else if !self.connected && self.fast.available() {
+            "独立行情 · 后台未连接"
         } else if !self.connected {
             if self.data["quotes"]["item"].is_array() {
                 "离线 · 查看上次行情"
@@ -174,6 +176,10 @@ impl App {
                 "↓"
             };
             page.head.truncate(1);
+            let fast = self.fast.label();
+            if !fast.is_empty() && h >= 17 {
+                page.head.push((DIM, fast));
+            }
             if self.radar.engine.invalid {
                 page.head
                     .push((RED, "提醒已暂停，请检查 alerts.toml".into()))

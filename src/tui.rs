@@ -18,6 +18,7 @@ mod bridge;
 mod chart;
 mod chat;
 mod composer;
+mod fast;
 mod history;
 pub(crate) use history::active_window;
 mod layout;
@@ -308,6 +309,7 @@ struct App {
     experiment: V,
     train: bool,
     radar: radar::Radar,
+    fast: fast::Fast,
     bridge: bridge::Bridge,
     quick_add: watch::QuickAdd,
     sort_key: usize,
@@ -350,6 +352,7 @@ impl App {
         if !self.offline {
             self.radar.engine.configure();
         }
+        self.fast.restore(&mut self.data);
         self.bridge.restore(&mut self.data);
         let live = if self.offline {
             Err("离线".into())
@@ -467,9 +470,12 @@ pub fn launch(mode: &str) -> Result<()> {
     let mut json_mode = false;
     let mut weekly = false;
     let mut offline = false;
+    let mut fast = false;
     let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
-        if opt == "--demo" && mode == "tui" {
+        if opt == "--fast" && mode == "tui" {
+            fast = true;
+        } else if opt == "--demo" && mode == "tui" {
             demo_time = Some(showcase::time());
         } else if opt == "--offline" {
             offline = true
@@ -498,7 +504,8 @@ pub fn launch(mode: &str) -> Result<()> {
             day = Some(opt)
         } else {
             return Err(
-                "用法：usage [YYYYMMDD] [--week] [--json] 或 tui [页面] [--offline|--demo]".into(),
+                "用法：usage [YYYYMMDD] [--week] [--json] 或 tui [页面] [--offline|--demo|--fast]"
+                    .into(),
             );
         }
     }
@@ -527,6 +534,7 @@ pub fn launch(mode: &str) -> Result<()> {
         window: 30,
         ..Default::default()
     };
+    app.fast.enabled = fast && !offline && demo_time.is_none();
     if let Some(t) = app.demo_time {
         app.install_demo(t)?;
     }
@@ -555,20 +563,41 @@ pub fn launch(mode: &str) -> Result<()> {
             next = Instant::now() + Wait::from_secs(3)
         }
         if !app.offline && app.demo_time.is_none() {
-            app.bridge.poll(&mut app.data, app.paused || app.tab != 0);
+            if !app.paused || app.bridge.dirty {
+                app.fast.restore(&mut app.data);
+            }
+            let streaming = app.radar.engine.rules.stream && !app.radar.engine.invalid;
+            app.bridge.poll(
+                &mut app.data,
+                app.paused || app.tab != 0 || app.fast.enabled || streaming,
+            );
+            if !app.paused && app.tab == 0 {
+                app.fast.poll(&mut app.data, now(), streaming);
+            }
         }
-        if app.connected && !app.paused && app.demo_time.is_none() && !app.offline {
+        if (app.connected || app.fast.available())
+            && !app.paused
+            && app.demo_time.is_none()
+            && !app.offline
+        {
             app.radar.engine.scan(&app.data, now());
         }
         app.conversation.poll();
         app.draw()?;
         if !event::poll(
-            if app.conversation.busy() || app.bridge.busy() && !app.paused && app.tab == 0 {
+            if app.conversation.busy()
+                || (app.bridge.busy() || app.fast.active()) && !app.paused && app.tab == 0
+            {
                 Wait::from_millis(100)
             } else if app.paused {
                 Wait::from_secs(60)
             } else {
-                next.saturating_duration_since(Instant::now())
+                let remaining = next.saturating_duration_since(Instant::now());
+                if app.tab == 0 && app.fast.enabled {
+                    remaining.min(Wait::from_millis(500))
+                } else {
+                    remaining
+                }
             },
         )? {
             continue;

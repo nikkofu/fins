@@ -699,8 +699,12 @@ impl App {
                         "暂无本股报价，仅参考此次查询返回的时间和数据"
                     },
                 );
+                if let Some(source) = current.and_then(|q| q["fast_source"].as_str()) {
+                    ctx["mode"] =
+                        json!(format!("{}独立行情，核对报价时间，非收盘确认数据", source));
+                }
                 if !self.paused
-                    && self.connected
+                    && (self.connected || self.fast.available())
                     && let Some(a) = self.radar.engine.latest(Some(&sym), now())
                 {
                     ctx["recent_alert"] = json!(a);

@@ -124,7 +124,10 @@ impl App {
     pub(super) fn radar_frame(&mut self, w: usize, h: usize) -> Vec<Line> {
         let demo = self.demo_time.is_some();
         let t = self.reference_time();
-        let ranked = if self.offline || self.paused || (!demo && !self.connected) {
+        let ranked = if self.offline
+            || self.paused
+            || (!demo && !self.connected && !self.fast.available())
+        {
             vec![]
         } else {
             compare(&self.data, t, demo)
@@ -132,6 +135,9 @@ impl App {
         let insight = if !self.paused
             && self.connected
             && self.data["agents"]["captured"] == self.data["captured"]
+            && rows(&self.data["alerts"])
+                .iter()
+                .any(|a| stamp(&a["at"]).is_some_and(|at| session::fresh(t, at)))
             && stamp(&self.data["due"]).is_some_and(|due| due > t)
         {
             rows(&self.data["agents"]["items"]).iter().find(|item| {
@@ -143,6 +149,7 @@ impl App {
         } else {
             None
         };
+        let fast = self.fast.label();
         let r = &mut self.radar;
         r.index = ranked
             .iter()
@@ -155,11 +162,13 @@ impl App {
         line(
             TEAL,
             format!(
-                " FINS   /   自选对比    {}    {} / {} 只有效",
+                " FINS   /   自选对比    {}    有效报价 {} / {}",
                 if demo {
                     "演示"
                 } else if self.paused {
                     "已暂停"
+                } else if !session::trading(t) || t.hour() >= 15 {
+                    "非交易时段"
                 } else {
                     "盘中"
                 },
@@ -200,6 +209,9 @@ impl App {
                 TEAL,
                 format!(" {}   {:.2} 元    {}", x.code, x.price, x.why),
             );
+            if let Some(a) = r.engine.latest(Some(&x.code), t) {
+                line(GOLD, format!(" 观察重点 · {}", a.interpretation()));
+            }
             if let Some(l) = r.engine.rules.levels.get(&x.code) {
                 line(
                     GOLD,
@@ -220,6 +232,9 @@ impl App {
                 }
                 .into(),
             );
+        }
+        if !fast.is_empty() {
+            line(DIM, fast);
         }
         if let Some(x) = insight {
             let answer = if x["last"]["ok"] == true && x["last"]["input"] == x["note"] {

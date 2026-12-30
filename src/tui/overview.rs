@@ -189,7 +189,10 @@ impl App {
         if self.paused {
             out.push("刷新已暂停，按空格继续".into());
         } else if self.offline
-            || (!self.connected && self.demo_time.is_none() && q["bridge"].is_null())
+            || (!self.connected
+                && self.demo_time.is_none()
+                && q["bridge"].is_null()
+                && q["fast_source"].is_null())
         {
             out.push("正在查看上次保存的行情".into());
         } else if why != sources::RECENT {
@@ -198,6 +201,11 @@ impl App {
         let Some((price, gain, hi, lo, _)) = screen::valid_bar(q) else {
             return out;
         };
+        if !self.paused
+            && let Some(a) = self.radar.engine.latest(q["thscode"].as_str(), t)
+        {
+            out.push(format!("观察重点 · {}", a.interpretation()));
+        }
         if let Some(line) = band(q, width) {
             out.push(line);
         }
@@ -214,7 +222,7 @@ impl App {
         } else if !self.paused
             && !self.offline
             && sources::intraday(&self.data, q, t)
-            && (self.connected || q["bridge"].is_string())
+            && (self.connected || q["bridge"].is_string() || q["fast_source"].is_string())
         {
             if let Some((_, reason)) = screen_hint(q, &p["rules"]) {
                 out.push(reason);
@@ -249,7 +257,11 @@ impl App {
     }
 
     pub(super) fn watch_leaders(&self) -> Option<String> {
-        if !self.connected || self.paused || self.offline || self.demo_time.is_some() {
+        if (!self.connected && !self.fast.available())
+            || self.paused
+            || self.offline
+            || self.demo_time.is_some()
+        {
             return None;
         }
         let d = &self.data;

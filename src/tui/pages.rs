@@ -225,6 +225,10 @@ impl App {
                                 val(&q["prev_price"])
                             ));
                         }
+                        if let Some(source) = q["fast_source"].as_str() {
+                            p.detail
+                                .push(format!("行情来源 · {source} · 仅用于盘中观察"));
+                        }
                         p.detail.extend(self.market_evidence(q, w));
                         if !rows(&d["bars"][&s]).is_empty() {
                             p.detail.push(format!(

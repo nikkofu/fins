@@ -1,0 +1,410 @@
+//! Opt-in watchlist snapshots and local authorized push. Neither can write the collector's evidence.
+use super::*;
+use std::{collections::BTreeMap, os::unix::net::UnixStream, sync::mpsc};
+type Batch = std::result::Result<Vec<V>, &'static str>;
+fn ticker(code: &str) -> Option<String> {
+    if !valid_symbol(code) {
+        return None;
+    }
+    Some(format!("{}{}", code[7..].to_ascii_lowercase(), &code[..6]))
+}
+fn parse_line(raw: &str, codes: &[String]) -> Option<V> {
+    let (name, body) = raw.trim().strip_prefix("v_")?.split_once("=\"")?;
+    let sym = codes.iter().find(|s| ticker(s).as_deref() == Some(name))?;
+    let parts: Vec<_> = body.strip_suffix("\";")?.split('~').collect();
+    if parts.len() < 35 || parts[2] != &sym[..6] {
+        return None;
+    }
+    let n = |i: usize| parts[i].parse::<f64>().ok().filter(|v| v.is_finite());
+    let t = chrono::NaiveDateTime::parse_from_str(parts[30], "%Y%m%d%H%M%S")
+        .ok()?
+        .and_local_timezone(*now().offset())
+        .single()?;
+    let prev = n(4)?;
+    let last = n(3)?;
+    let pct = n(32)?;
+    if prev <= 0. || ((last / prev - 1.) * 100. - pct).abs() > 0.06 {
+        return None;
+    }
+    let v = parts[6].parse::<u64>().ok()?.checked_mul(100)?;
+    let row = json!({"thscode":sym,"last_price":last,"prev_price":prev,"open_price":n(5)?,"high_price":n(33)?,"low_price":n(34)?,"volume":v,"price_change_ratio_pct":pct,"asof":t.timestamp_millis(),"fast_source":"腾讯"});
+    screen::valid_bar(&row)?;
+    Some(row)
+}
+fn fetch_batch(codes: Vec<String>) -> Batch {
+    let ids = codes.iter().filter_map(|s| ticker(s)).collect::<Vec<_>>();
+    if ids.is_empty() || ids.len() > 20 {
+        return Err("自选代码无效");
+    }
+    let url = format!("https://qt.gtimg.cn/q={}", ids.join(","));
+    let raw = Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "-q",
+            "-sS",
+            "--max-time",
+            "4",
+            "--max-filesize",
+            "131072",
+            "-w",
+            "\n%{http_code}",
+            &url,
+        ])
+        .output()
+        .map_err(|_| "连接失败")?;
+    let text = String::from_utf8_lossy(&raw.stdout);
+    let (body, status) = text.rsplit_once('\n').ok_or("请求失败")?;
+    match status {
+        "401" | "403" => return Err("无权限，已停止"),
+        "429" => return Err("请求过多，稍后重试"),
+        "200" if raw.status.success() => (),
+        _ => return Err("行情暂不可用"),
+    }
+    let quotes = body
+        .lines()
+        .filter_map(|line| parse_line(line, &codes))
+        .collect::<Vec<_>>();
+    if quotes.is_empty() {
+        Err("未收到有效报价")
+    } else {
+        Ok(quotes)
+    }
+}
+fn pushed(row: &V) -> Option<V> {
+    let code = row["thscode"].as_str()?;
+    if !valid_symbol(code) || row["volume"].as_u64()? == 0 {
+        return None;
+    }
+    let (last, pct, high, low, vol) = screen::valid_bar(row)?;
+    let prev = row["prev_price"].as_f64()?;
+    let open = row["open_price"].as_f64()?;
+    if prev <= 0. || !(low..=high).contains(&open) || ((last / prev - 1.) * 100. - pct).abs() > 0.06
+    {
+        return None;
+    }
+    Some(
+        json!({"thscode":code,"last_price":last,"prev_price":prev,"open_price":open,"high_price":high,"low_price":low,"volume":vol,"price_change_ratio_pct":pct,"asof":row["asof"].as_i64()?,"push":true,"fast_source":"本地推送"}),
+    )
+}
+fn subscribe(codes: Vec<String>, tx: mpsc::SyncSender<Batch>) {
+    let run = || -> Result<()> {
+        let socket = UnixStream::connect("state/quotes.sock")?;
+        receive(socket, codes, tx)
+    };
+    let _ = run();
+}
+fn receive(mut socket: UnixStream, codes: Vec<String>, tx: mpsc::SyncSender<Batch>) -> Result<()> {
+    socket.set_read_timeout(Some(Wait::from_secs(15)))?;
+    socket.set_write_timeout(Some(Wait::from_secs(2)))?;
+    writeln!(socket, "{}", json!({"subscribe":codes}))?;
+    let mut reader = BufReader::new(socket);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        reader.by_ref().take(65537).read_until(b'\n', &mut buf)?;
+        if buf.len() > 65536 || buf.last() != Some(&b'\n') {
+            break;
+        }
+        let batch: V = serde_json::from_slice(&buf)?;
+        let list = rows(&batch["item"]);
+        if list.len() > 20 {
+            break;
+        }
+        let values = list
+            .iter()
+            .filter_map(pushed)
+            .filter(|q| codes.iter().any(|s| q["thscode"] == *s))
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            tx.send(Ok(values))?;
+        }
+    }
+    Ok(())
+}
+#[derive(Default)]
+pub(super) struct Fast {
+    pub enabled: bool,
+    base: Option<V>,
+    codes: Vec<String>,
+    quotes: BTreeMap<String, V>,
+    http: Option<mpsc::Receiver<Batch>>,
+    stream: Option<mpsc::Receiver<Batch>>,
+    next: Option<Instant>,
+    retry: Option<Instant>,
+    blocked: bool,
+    failures: u32,
+    status: &'static str,
+    stream_status: &'static str,
+    pub latency: Option<i64>,
+    pub elapsed: Option<u128>,
+    started: Option<Instant>,
+}
+impl Fast {
+    pub fn restore(&mut self, d: &mut V) {
+        if let Some(items) = self.base.take() {
+            d["quotes"]["item"] = items
+        }
+    }
+    pub fn available(&self) -> bool {
+        self.base.is_some()
+    }
+    pub fn active(&self) -> bool {
+        self.http.is_some() || self.stream.is_some()
+    }
+    pub fn label(&self) -> String {
+        let mut parts = vec![];
+        if self.enabled {
+            parts.push(format!("腾讯 · {}", self.status));
+        }
+        if !self.stream_status.is_empty() {
+            parts.push(self.stream_status.to_owned());
+        }
+        if let Some(ms) = self.elapsed {
+            parts.push(format!("请求 {ms} ms"))
+        }
+        if let Some(ms) = self.latency {
+            parts.push(format!("最近报价到达时相差 {ms} ms"))
+        }
+        parts.join("   ")
+    }
+    fn accept(&mut self, batch: Vec<V>, t: Time) -> usize {
+        let mut changed = 0;
+        for q in batch {
+            let Some(code) = q["thscode"].as_str() else {
+                continue;
+            };
+            let Some(at) = stamp(&q["asof"]) else {
+                continue;
+            };
+            if !self.codes.iter().any(|s| s == code)
+                || at > t
+                || !session::fresh(t, at)
+                || (t - at).num_milliseconds() >= 30000
+                || self
+                    .quotes
+                    .get(code)
+                    .is_some_and(|old| old["asof"].as_i64() >= q["asof"].as_i64())
+            {
+                continue;
+            }
+            self.latency = Some((t - at).num_milliseconds());
+            self.quotes.insert(code.to_owned(), q);
+            changed += 1
+        }
+        changed
+    }
+    pub fn poll(&mut self, d: &mut V, t: Time, stream: bool) {
+        if !self.enabled && !stream {
+            self.stream = None;
+            self.stream_status = "";
+            return;
+        }
+        if !session::trading(t)
+            || t.hour() >= 15
+            || d["plan"]["day"] != date(t)
+            || d["plan"]["open"] != true
+        {
+            self.status = "等待交易时段";
+            self.latency = None;
+            self.elapsed = None;
+            self.stream_status = if stream { "推送等待开盘" } else { "" };
+            self.stream = None;
+            self.http = None;
+            self.quotes.clear();
+            return;
+        }
+        let codes: Vec<String> = rows(&d["quotes"]["item"])
+            .iter()
+            .map(|q| clean(&q["thscode"]))
+            .filter(|s| valid_symbol(s))
+            .take(20)
+            .collect();
+        if self.codes != codes {
+            if !config().is_ok_and(|c| c.symbols == codes) {
+                self.status = "请核对自选配置";
+                return;
+            }
+            self.stream = None;
+            self.retry = None;
+            self.codes = codes;
+            self.quotes.retain(|s, _| self.codes.contains(s));
+        }
+        if self.codes.is_empty() {
+            return;
+        }
+        if !stream {
+            self.stream = None;
+            self.stream_status = "";
+            self.quotes.retain(|_, q| q["push"] != true);
+        }
+        if stream && self.stream.is_none() && self.retry.is_none_or(|due| Instant::now() >= due) {
+            let (tx, rx) = mpsc::sync_channel(8);
+            let pool = self.codes.clone();
+            self.stream = Some(rx);
+            self.stream_status = "正在连接推送";
+            thread::spawn(move || subscribe(pool, tx));
+        }
+        for _ in 0..8 {
+            match self.stream.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(Ok(items))) => {
+                    if self.accept(items, t) > 0 {
+                        self.stream_status = "本地推送已连接";
+                        break;
+                    }
+                }
+                Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                    self.stream = None;
+                    self.stream_status = "推送断开，等待重连";
+                    self.retry = Some(Instant::now() + Wait::from_secs(5));
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if let Some(rx) = &self.http {
+            let result = match rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("请求中断")),
+                Err(_) => None,
+            };
+            if let Some(batch) = result {
+                self.http = None;
+                self.elapsed = self.started.take().map(|t| t.elapsed().as_millis());
+                let delay = match batch {
+                    Ok(items) => {
+                        let count = items.len();
+                        let n = self.accept(items, t);
+                        self.failures = 0;
+                        self.status = if n == 0 {
+                            "暂无更新"
+                        } else if count < self.codes.len() {
+                            "部分更新"
+                        } else {
+                            "已更新"
+                        };
+                        5
+                    }
+                    Err(e) => {
+                        self.status = e;
+                        self.blocked = e == "无权限，已停止";
+                        self.failures = (self.failures + 1).min(5);
+                        if e == "请求过多，稍后重试" {
+                            120
+                        } else {
+                            5 << self.failures
+                        }
+                    }
+                };
+                self.next = Some(Instant::now() + Wait::from_secs(delay));
+            }
+        }
+        if self.enabled
+            && !self.blocked
+            && self.http.is_none()
+            && self.next.is_none_or(|due| Instant::now() >= due)
+        {
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.http = Some(rx);
+            self.started = Some(Instant::now());
+            let pool = self.codes.clone();
+            self.status = "查询中";
+            thread::spawn(move || {
+                let _ = tx.send(fetch_batch(pool));
+            });
+        }
+        self.apply(d, t);
+    }
+    fn apply(&mut self, d: &mut V, t: Time) {
+        self.quotes.retain(|_, q| {
+            stamp(&q["asof"]).is_some_and(|at| (0..30_000).contains(&(t - at).num_milliseconds()))
+        });
+        if self.quotes.is_empty() {
+            self.latency = None;
+            return;
+        }
+        self.base = Some(d["quotes"]["item"].clone());
+        if let Some(items) = d["quotes"]["item"].as_array_mut() {
+            for row in items {
+                if let Some(q) = self.quotes.get(&clean(&row["thscode"]))
+                    && q["asof"].as_i64() > row["asof"].as_i64()
+                {
+                    *row = q.clone();
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_push_subscribes_filters_and_recovers() {
+        let (mut a, b) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(8);
+        let worker = thread::spawn(move || receive(b, vec!["600000.SH".into()], tx).is_ok());
+        let mut sub = String::new();
+        BufReader::new(&a).read_line(&mut sub).unwrap();
+        assert_eq!(
+            serde_json::from_str::<V>(&sub).unwrap(),
+            json!({"subscribe":["600000.SH"]})
+        );
+        let t: Time = "2026-12-30T10:01:30+08:00".parse().unwrap();
+        let q = |s: &str| json!({"thscode":s,"last_price":10,"prev_price":10,"open_price":10,"high_price":11,"low_price":9,"volume":100,"price_change_ratio_pct":0,"asof":t.timestamp_millis()});
+        writeln!(a, "{}", json!({"item":[q("600000.SH"),q("000001.SZ")]})).unwrap();
+        drop(a);
+        let items = rx.recv_timeout(Wait::from_secs(2)).unwrap().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["push"], true);
+        assert!(worker.join().unwrap());
+        let mut f = Fast {
+            codes: vec!["600000.SH".into()],
+            stream: Some(rx),
+            ..Default::default()
+        };
+        let mut d = json!({"quotes":{"item":[q("600000.SH")]},"plan":{"day":date(t),"open":true}});
+        f.poll(&mut d, t, true);
+        assert!(f.stream.is_none() && f.retry.is_some());
+        assert_eq!(f.accept(items.clone(), t + Duration::seconds(31)), 0);
+        assert_eq!(f.accept(items, t), 1);
+    }
+    #[test]
+    fn http_fields_and_identity() {
+        let mut fields = vec![""; 35];
+        for (i, x) in [
+            (2, "600000"),
+            (3, "10.1"),
+            (4, "10"),
+            (5, "10"),
+            (6, "123"),
+            (30, "20261230100130"),
+            (32, "1"),
+            (33, "11"),
+            (34, "9"),
+        ] {
+            fields[i] = x;
+        }
+        let raw = format!("v_sh600000=\"{}\";", fields.join("~"));
+        let q = parse_line(&raw, &["600000.SH".into()]).unwrap();
+        assert_eq!(q["volume"], 12300);
+        assert!(parse_line(&raw, &["600000.SZ".into()]).is_none());
+        let t = stamp(&q["asof"]).unwrap();
+        let mut f = Fast {
+            codes: vec!["600000.SH".into()],
+            ..Default::default()
+        };
+        assert_eq!(f.accept(vec![q.clone()], t), 1);
+        assert_eq!(f.accept(vec![q.clone()], t), 0);
+        let mut d = json!({"quotes":{"item":[{"thscode":"600000.SH"}]}});
+        let raw = d.clone();
+        f.apply(&mut d, t);
+        assert_eq!(d["quotes"]["item"][0], q);
+        f.restore(&mut d);
+        assert_eq!(d, raw);
+        f.apply(&mut d, t + Duration::seconds(31));
+        assert_eq!(d, raw);
+        assert!(pushed(&q).is_some());
+        let mut wrong = q;
+        wrong["prev_price"] = json!(30);
+        assert!(pushed(&wrong).is_none());
+    }
+}

@@ -32,7 +32,7 @@ pub(super) const RECENT: &str = "盘中报价，最近 5 分钟内更新";
 
 pub(super) fn intraday(d: &V, q: &V, t: Time) -> bool {
     let plan = &d["plan"];
-    let extra = q["bridge"].is_string();
+    let extra = q["bridge"].is_string() || q["fast_source"].is_string();
     t.hour() < 15
         && plan["open"] == true
         && plan["day"] == date(t)
@@ -45,7 +45,7 @@ pub(super) fn intraday(d: &V, q: &V, t: Time) -> bool {
 }
 
 pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
-    let extra = row["bridge"].is_string();
+    let extra = row["bridge"].is_string() || row["fast_source"].is_string();
     if extra && row["last_price"].is_null() {
         return (
             GOLD,
@@ -162,6 +162,7 @@ impl App {
             .iter()
             .find(|x| x["thscode"] == symbol)
             .unwrap_or(&V::Null);
+        let quote_source = q["fast_source"].as_str().unwrap_or(source);
         let (color, why) = validity(data, q, t);
         let valid = quotes
             .iter()
@@ -177,7 +178,7 @@ impl App {
             })
             .unwrap_or("未知".into());
         let mut lines = vec![
-            (color, format!("01  自选行情  /  {source}   {why}")),
+            (color, format!("01  自选行情  /  {quote_source}   {why}")),
             (
                 BASE,
                 format!(

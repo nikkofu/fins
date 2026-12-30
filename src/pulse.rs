@@ -78,7 +78,9 @@ impl Tick {
             h,
             l,
             v,
-            source: if q["push"] == true {
+            source: if q["fast_source"] == "腾讯" {
+                3
+            } else if q["push"] == true {
                 2
             } else if q["bridge"].is_string() {
                 1
@@ -105,6 +107,13 @@ pub struct Alert {
     pub lag_ms: i64,
 }
 impl Alert {
+    pub fn interpretation(&self) -> &'static str {
+        if self.risk {
+            "先看能否收复跌破的价位，回落加深时重新评估原计划"
+        } else {
+            "观察价格能否站稳、成交能否跟上。仅凭这次异动无法确认原因"
+        }
+    }
     pub fn line(&self) -> String {
         let time = DateTime::from_timestamp_millis(self.at)
             .unwrap()
@@ -137,6 +146,9 @@ impl Pulse {
         }
     }
     pub fn latest(&self, symbol: Option<&str>, t: Time) -> Option<&Alert> {
+        if self.invalid || !session::trading(t) || t.hour() >= 15 {
+            return None;
+        }
         self.recent.iter().find(|a| {
             symbol.is_none_or(|s| a.symbol == s)
                 && (0..60_000).contains(&(t.timestamp_millis() - a.at))
@@ -149,6 +161,8 @@ impl Pulse {
             self.day = date(t);
         }
         let qs = rows(&d["quotes"]["item"]);
+        self.recent
+            .retain(|a| qs.iter().any(|q| q["thscode"] == a.symbol));
         self.tracks
             .retain(|s, _| qs.iter().any(|q| q["thscode"] == *s));
         if self.invalid
@@ -163,7 +177,7 @@ impl Pulse {
             let Some(s) = q["thscode"].as_str().filter(|s| valid_symbol(s)) else {
                 continue;
             };
-            if q["push"] != true
+            if q["fast_source"].is_null()
                 && q["bridge"].is_null()
                 && (d["status"] != "已同步"
                     || d["plan"]["quote_state"] == "awaiting_open"
@@ -315,6 +329,20 @@ mod tests {
         assert!(feed(240, 10.3, 10.).is_empty());
         assert!(feed(3600 * 3, 12., 600.).is_empty());
         assert!(feed(86400, 14., 800.).is_empty());
+        assert!(e.recent.is_empty());
+    }
+    #[test]
+    fn invalidation_is_one_alert_not_a_second_order() {
+        let mut e = Pulse::default();
+        let t = at();
+        let mut d = data(t, 9., 500.);
+        d["tracking"] = json!([{"symbol":"600000.SH","status":"取消","price":9.,"last_asof":t.timestamp_millis()}]);
+        let first = e.scan(&d, t);
+        assert!(first[0].risk && first[0].reason.contains("失效"));
+        assert!(e.scan(&d, t).is_empty());
+        assert!(e.latest(None, t + Duration::minutes(1)).is_none());
+        d["quotes"]["item"] = json!([]);
+        e.scan(&d, t);
         assert!(e.recent.is_empty());
     }
     #[test]
