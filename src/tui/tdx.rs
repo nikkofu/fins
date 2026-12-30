@@ -80,6 +80,18 @@ impl Detail {
             let _ = tx.send(query(&code, kind));
         });
     }
+    pub(super) fn study_preview(&self) -> Option<(&str, &str)> {
+        if !self.open || self.kind != 5 || self.day != date(now()) {
+            return None;
+        }
+        let (Ok(data), loaded) = self.cache[5].as_ref()? else {
+            return None;
+        };
+        if loaded.elapsed().as_secs() >= 300 {
+            return None;
+        }
+        Some((&self.symbol, data["review"].as_str()?))
+    }
     pub fn frame(&mut self, w: usize, h: usize) -> Vec<Line> {
         let mut out = vec![vec![(
             TEAL,
@@ -107,7 +119,7 @@ impl Detail {
             0 => " 时间          价格       成交量(手) · 最近 200 条",
             1 => " 日期          开      高      低      收       成交量(股) · 不复权",
             2 => " 分类        板块名称",
-            5 => " 本地模拟 · 只用已结束交易日 · 向下翻阅逐日结果",
+            5 => " 本地模拟 · 已结束交易日   g 请 AI 复核   PgDn 逐日结果",
             4 => " 日期 / 档位     买入(万)      卖出(万)      净额(万)",
             _ => " 档位       买入占比    卖出占比    差值(百分点)",
         };
@@ -117,6 +129,7 @@ impl Detail {
             None => entries.push(" 正在查询…".into()),
             Some((Err(why), _)) => entries.push(format!(" {why}")),
             Some((Ok(data), _)) => {
+                let data = if self.kind == 5 { &data["lines"] } else { data };
                 for n in 0..rows(data).len() {
                     let x = &data[if self.kind == 1 {
                         rows(data).len() - 1 - n
@@ -243,6 +256,10 @@ impl App {
                 self.tdx.scroll = 0;
             }
             self.tdx.open = true;
+            return true;
+        }
+        if key == Key::Char('g') && self.tdx.kind == 5 {
+            self.suggest_study();
             return true;
         }
         let v = &mut self.tdx;

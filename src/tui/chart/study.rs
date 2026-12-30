@@ -192,8 +192,9 @@ pub(in crate::tui) fn summarize(data: &V) -> std::result::Result<V, &'static str
     out.push(
         "不复权，未模拟排队及除权。小样本仅供研究，未决不计入均值，不能据此推算实际收益。".into(),
     );
+    let review = out.join("\n");
     out.extend(detail.into_iter().rev());
-    Ok(json!(out))
+    Ok(json!({"lines":out,"review":review}))
 }
 #[cfg(test)]
 mod tests {
@@ -219,6 +220,30 @@ mod tests {
             })
             .collect::<Vec<_>>();
         json!({"day":s,"bars":bars,"prior_net":3})
+    }
+    #[test]
+    fn summary_excludes_raw_quotes_symbols_and_per_day_returns() {
+        let sessions = (1..=21)
+            .map(|i| {
+                let mut data = day(&format!("202612{i:02}"));
+                data["previous"] = json!(format!("202612{:02}", i - 1));
+                data["symbol"] = json!("SECRET");
+                data
+            })
+            .collect::<Vec<_>>();
+        let r = summarize(&json!(sessions)).unwrap();
+        let summary = r["review"].as_str().unwrap();
+        assert!(
+            summary.contains("前 14 日")
+                && summary.contains("后 6 日")
+                && summary.contains("成本翻倍")
+        );
+        assert!(
+            !summary.contains("SECRET")
+                && !summary.contains("10:01 入")
+                && !summary.contains("bars")
+        );
+        assert!(r["lines"].as_array().unwrap().len() > 20);
     }
     #[test]
     fn next_bar_only_and_no_future_filter() {

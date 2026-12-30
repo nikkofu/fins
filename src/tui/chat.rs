@@ -488,6 +488,38 @@ fn run(
     }
 }
 impl App {
+    pub(super) fn suggest_study(&mut self) {
+        self.open_chat();
+        let ch = &mut self.conversation;
+        let Some(code) = ch.active.clone() else {
+            return;
+        };
+        let Some(room) = ch.rooms.get_mut(&code) else {
+            return;
+        };
+        room.preview = None;
+        if ch.job.is_some() || !room.input.empty() {
+            room.push("请先处理当前任务或草稿，再按 g 复核研究。".into());
+            return;
+        }
+        let Some((symbol, summary)) = self.tdx.study_preview().filter(|(s, _)| *s == code) else {
+            room.push("回测尚未就绪或已过期，请返回报告等待更新。".into());
+            return;
+        };
+        room.push(format!(
+            "多日研究预览 · 只发送以下统计，不含股票代码、逐日明细或聊天记录\n{summary}"
+        ));
+        room.preview = Some(compare::Preview {
+            label: "多日研究复核",
+            codes: vec![symbol.into()],
+            model: ch.model,
+            made: Instant::now(),
+            prompt: format!(
+                "请用简明中文复核下面的模拟统计。先说明有效样本、未决偏差和数据缺口，再比较前后两段、基准、成本翻倍和前日资金分组。分组只供回顾，不能认定因果。若后段无样本必须明确无法评价。不要预测收益或给下单指令，不读文件、不用工具、不推测股票身份。\n{summary}"
+            ),
+        });
+        room.push("60 秒内输入 /send 发送一次，/cancel 放弃。".into());
+    }
     pub(super) fn suggest_analysis(&mut self) {
         self.open_chat();
         let ch = &mut self.conversation;
@@ -511,6 +543,7 @@ impl App {
                         "回放复核预览 · 仅发送以下摘要，不含对话或后续行情\n{summary}"
                     ));
                     room.preview = Some(compare::Preview {
+                        label: "回放复核",
                         codes: vec![symbol],
                         model: ch.model,
                         made: Instant::now(),
@@ -704,7 +737,9 @@ impl App {
                     let (tx, rx) = mpsc::channel();
                     let flag = Arc::new(AtomicBool::new(false));
                     let cancel = flag.clone();
-                    ch.stage = if preview.codes.len() == 1 {
+                    ch.stage = if preview.label == "多日研究复核" {
+                        "正在检查样本和成本"
+                    } else if preview.codes.len() == 1 {
                         "正在复核开盘区间"
                     } else {
                         "正在对比自选股"
@@ -1088,6 +1123,7 @@ mod session_tests {
                 .entry("600000.SH".into())
                 .or_default();
             room.preview = Some(compare::Preview {
+                label: "回放复核",
                 codes: vec!["600000.SH".into()],
                 made: Instant::now() - Wait::from_secs(61),
                 model: 0,

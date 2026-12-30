@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) struct Preview {
+    pub label: &'static str,
     pub codes: Vec<String>,
     pub made: Instant,
     pub model: usize,
@@ -112,6 +113,7 @@ pub(super) fn prepare(
     );
     Ok((
         Preview {
+            label: "对比结果",
             codes,
             made: Instant::now(),
             model,
@@ -127,11 +129,7 @@ pub(super) fn ask(
     tx: mpsc::Sender<Event>,
 ) {
     let start = Instant::now();
-    let label = if preview.codes.len() == 1 {
-        "回放复核"
-    } else {
-        "对比结果"
-    };
+    let label = preview.label;
     let text = match route.ask(&preview.prompt, &cancel, &mut None) {
         Ok(reply) => format!(
             "{label}  {}\n用量 {} Token · {:.1} 秒",
