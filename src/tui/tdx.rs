@@ -32,7 +32,7 @@ pub(super) struct Detail {
     day: String,
     kind: usize,
     scroll: usize,
-    cache: [Option<(Reply, Instant)>; 3],
+    cache: [Option<(Reply, Instant)>; 4],
     pending: Option<(usize, mpsc::Receiver<Reply>)>,
 }
 impl Detail {
@@ -72,7 +72,7 @@ impl Detail {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some((self.kind, rx));
         let code = self.symbol.clone();
-        let kind = ["ticks", "day", "groups"][self.kind];
+        let kind = ["ticks", "day", "groups", "flows"][self.kind];
         thread::spawn(move || {
             let _ = tx.send(query(&code, kind));
         });
@@ -83,14 +83,19 @@ impl Detail {
             format!(
                 " 通达信  /  {}   {}   {}",
                 self.symbol,
-                ["分笔成交", "历史日线", "所属板块"][self.kind],
-                self.day
+                ["分笔成交", "历史日线", "所属板块", "资金分布"][self.kind],
+                if self.kind == 3 {
+                    "日期未确认"
+                } else {
+                    &self.day
+                }
             ),
         )]];
         let title = match self.kind {
             0 => " 时间          价格       成交量(手) · 最近 200 条",
             1 => " 日期          开      高      低      收       成交量(股) · 不复权",
-            _ => " 分类        板块名称",
+            2 => " 分类        板块名称",
+            _ => " 档位       买入占比    卖出占比    差值(百分点)",
         };
         out.push(vec![(DIM, title.into())]);
         let mut entries = vec![];
@@ -115,10 +120,32 @@ impl Detail {
                             val(&x[4]),
                             x[5].as_f64().map(|v| format!("{v:.0}")).unwrap_or_default()
                         ),
-                        _ => format!(" {}        {}", clean(&x[0]), clean(&x[1])),
+                        2 => format!(" {}        {}", clean(&x[0]), clean(&x[1])),
+                        _ => {
+                            let buy = x[2].as_f64().unwrap_or_default();
+                            let sell = x[3].as_f64().unwrap_or_default();
+                            format!(
+                                " {:<4}   {buy:>8.2}%    {sell:>8.2}%      {:+.2}",
+                                clean(&x[1]),
+                                buy - sell
+                            )
+                        }
                     };
                     entries.extend(wrap(&line, w.max(1)));
                 }
+            }
+        }
+        if self.kind == 3
+            && let Some((Ok(data), _)) = &self.cache[3]
+        {
+            entries.push(String::new());
+            for line in [
+                format!(" 开盘累计至 {} · 来源未提供日期", clean(&data[0][0])),
+                " 各档分别占买入或卖出总额的比例。".into(),
+                " 差值为买入占比减卖出占比，不是净流入金额。".into(),
+                " 仅供查看，不参与策略筛选或 AI 分析。".into(),
+            ] {
+                entries.extend(wrap(&line, w.max(1)));
             }
         }
         let usable = h.saturating_sub(3);
@@ -133,7 +160,7 @@ impl Detail {
         out.resize(h.saturating_sub(1), vec![]);
         out.push(vec![(
             TEAL,
-            " Tab 切换分笔 / 日线 / 板块   ↑↓ 翻阅   T 或 Esc 返回".into(),
+            " Tab 切换分笔 / 日线 / 板块 / 资金   ↑↓ 翻阅   T 或 Esc 返回".into(),
         )]);
         out
     }
@@ -177,11 +204,11 @@ impl App {
             Key::Tab | Key::Right | Key::Left | Key::BackTab => {
                 v.kind = (v.kind
                     + if matches!(key, Key::Left | Key::BackTab) {
-                        2
+                        3
                     } else {
                         1
                     })
-                    % 3;
+                    % 4;
                 v.scroll = 0
             }
             Key::Up | Key::Char('k') => v.scroll = v.scroll.saturating_sub(1),
@@ -215,6 +242,10 @@ mod tests {
         assert!(app.tdx_key(Key::Tab));
         assert_eq!(app.tdx.kind, 1);
         assert!(app.tdx_key(Key::Tab));
+        assert_eq!(app.tdx.kind, 2);
+        assert!(app.tdx_key(Key::Tab));
+        assert_eq!(app.tdx.kind, 3);
+        assert!(app.tdx_key(Key::Left));
         assert_eq!(app.tdx.kind, 2);
         assert!(app.tdx_key(Key::Esc));
         assert!(!app.tdx.open);

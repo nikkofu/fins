@@ -52,6 +52,39 @@ def trades(data):
     return result[-200:][::-1]
 
 
+def flow_shares(data):
+    # Use only shares of each side. The response omits the date and the monetary
+    # scale has not been confirmed. Active orders are subsets, never add them.
+    levels = ("特大", "大", "中", "小")
+    times = data["Time"]
+    if not 1 <= len(times) <= 240:
+        raise ValueError()
+    last = 0
+    for value in times:
+        clock = dt.datetime.strptime(str(value).zfill(4), "%H%M").time()
+        hm = clock.hour*100+clock.minute
+        if hm <= last or not (930 < hm <= 1130 or 1300 <= hm <= 1500):
+            raise ValueError()
+        last = hm
+    sides = []
+    for side in ("买入", "卖出"):
+        values = []
+        for level in levels:
+            series = data[level+side]
+            if len(series) != len(times):
+                raise ValueError()
+            value = float(series[-1])
+            if not math.isfinite(value) or value < 0:
+                raise ValueError()
+            values.append(value)
+        sides.append(values)
+    buy, sell = map(sum, sides)
+    if not math.isfinite(buy+sell) or min(buy,sell) <= 0 or not math.isclose(buy,sell,rel_tol=0.001):
+        raise ValueError()
+    return [[clock.strftime("%H:%M"), level+"单", 100*b/buy, 100*s/sell]
+            for level,b,s in zip(levels,*sides,strict=True)]
+
+
 def query(kind, code, day):
     sys.path.insert(0, os.getcwd())
     from tdxaidata import tqs
@@ -63,6 +96,8 @@ def query(kind, code, day):
         return bars(data, day, daily)
     if kind == "ticks":
         return trades(tqs.get_tick_data(code,day,0,0))
+    if kind == "flows":
+        return flow_shares(tqs.get_exmin_data(code,0))
     if kind == "groups":
         return [[x["BlockType"], x["BlockName"]] for x in tqs.get_relation(code)
                 if x["BlockType"] in ("行业","概念","地区","风格")][:100]
@@ -70,7 +105,7 @@ def query(kind, code, day):
 
 
 def run(kind, code):
-    if kind not in ("day","minute","ticks","groups") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
+    if kind not in ("day","minute","ticks","groups","flows") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
         raise ValueError()
     if code not in tomllib.loads(Path('fins.toml').read_text())["symbols"]:
         raise ValueError()
