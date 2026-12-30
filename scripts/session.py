@@ -129,7 +129,7 @@ def supervise(pin=None,window=None,ac=False,sync=False,service_only=False):
                             release.check(pin)
                             child_env["FINS_SESSION_BUILD"]=pin
                         if name=="soak":
-                            for name_of_key in ("FUYAO_API_KEY","TUSHARE_TOKEN","FINS_TEST_CHILD"):
+                            for name_of_key in ("FUYAO_API_KEY","TDX_API_KEY","TUSHARE_TOKEN","FINS_TEST_CHILD"):
                                 child_env.pop(name_of_key,None)
                             if not sync:
                                 for name_of_key in ("GH_TOKEN","GITHUB_TOKEN"):

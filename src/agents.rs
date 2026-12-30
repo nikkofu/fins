@@ -441,6 +441,7 @@ fn invoke_with(
         }
         cmd.current_dir(&dir)
             .env_remove("FUYAO_API_KEY")
+            .env_remove("TDX_API_KEY")
             .env_remove("OLDPWD")
             .env_remove("GITHUB_TOKEN")
             .env_remove("GH_TOKEN")

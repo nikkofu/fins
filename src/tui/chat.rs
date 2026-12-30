@@ -925,6 +925,7 @@ impl App {
                         let value = Command::new("python3")
                             .args(["-I", "scripts/stock_mcp.py", &tool, &symbol])
                             .env_remove("FUYAO_API_KEY")
+                            .env_remove("TDX_API_KEY")
                             .env_remove("TUSHARE_TOKEN")
                             .env_remove("GH_TOKEN")
                             .env_remove("GITHUB_TOKEN")

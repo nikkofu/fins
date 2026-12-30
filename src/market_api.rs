@@ -86,6 +86,7 @@ fn transport(url: &str, key: &str, timeout: &str) -> Response {
     }
     let mut child = command
         .env_remove("FUYAO_API_KEY")
+        .env_remove("TDX_API_KEY")
         .args([
             "-q",
             "-sS",

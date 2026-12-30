@@ -6,6 +6,17 @@ Fins 在本机按上海交易时段采集自选行情、新闻和热榜，核验
 
 **仅用于研究和模拟，无券商订单接口。** 轮询可能漏掉两次采样间的波动，日线触及阈值也不保证成交。
 
+## 本机密钥
+
+项目根目录的 `.env` 每行填写一项，不加引号，不要提交。已有文件时只改对应行。首次使用可执行 `cp -n .env.example .env && chmod 600 .env`。
+
+```dotenv
+FUYAO_API_KEY=
+TDX_API_KEY=
+```
+
+`./start.sh keys` 只显示是否填写，不联网，不打印内容。同花顺扶摇使用第一项。第二项为通达信预留，尚未接入实际行情。[通达信官方 SDK](https://help.tdx.com.cn/quant/docs/markdown/mindoc-1hjbgqpdhv114.html) 的后台模式需要数据服务 Key，填写 Fins 配置不会自动登录 SDK。
+
 ## 首次运行
 
 目标环境为 macOS，需有支持 Rust 2024 和标准库文件锁的近期 Rust 工具链、Git、系统 curl。下列命令在仓库根目录执行。演示不使用密钥，不写行情或账户。

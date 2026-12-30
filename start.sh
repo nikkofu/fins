@@ -4,6 +4,7 @@ if [[ -n ${HOME:-} ]]; then
   export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
 fi
 umask 077
+unset TDX_API_KEY
 cd "$(dirname "$0")"
 # 优先使用已满足 3.12+ 要求的 Python，避免环境里旧版 python3 排在前面时误判。
 python_cmd() {
@@ -16,6 +17,10 @@ python_cmd() {
   done
   printf '%s\n' python3
 }
+if [[ ${1:-} == keys ]]; then
+  unset FUYAO_API_KEY
+  exec "$(python_cmd)" -I scripts/key_status.py
+fi
 if [[ ${1:-} == acceptance ]]; then
   shift
   unset FUYAO_API_KEY TUSHARE_TOKEN GH_TOKEN GITHUB_TOKEN

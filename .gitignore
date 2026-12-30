@@ -32,3 +32,7 @@ __pycache__/
 /chat.toml
 /.fins-watch-*.tmp
 /alerts.toml
+
+# Local TDX SDK credential files
+TdxAiData.ini
+user.ini
