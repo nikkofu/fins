@@ -154,6 +154,60 @@ impl East {
         self.pool.is_empty()
     }
 }
+
+/// Deliberately withhold the primary, then restore its real quote from the same run.
+/// The only inputs are two public examples. No account or local watchlist required.
+#[test]
+#[ignore = "intraday public HTTP check; run explicitly with --ignored"]
+fn live_eastmoney_takeover() {
+    assert!(session::trading(now()) && now().hour() < 15);
+    let codes = ["600000.SH".to_string(), "000001.SZ".to_string()];
+    for code in codes {
+        let mut e = East::default();
+        let mut quality = BTreeMap::new();
+        let missing = BTreeMap::new();
+        let pool = std::slice::from_ref(&code);
+        let start = Instant::now();
+        e.poll(pool, &missing, now(), &mut quality);
+        let primary = fetch_batch(vec![code.clone()])
+            .expect("腾讯公开样本不可用")
+            .remove(0);
+        loop {
+            e.poll(pool, &missing, now(), &mut quality);
+            if !e.busy() && e.held.is_none() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Wait::from_secs(15),
+                "未能在时限内取得报价"
+            );
+            thread::sleep(Wait::from_millis(100));
+        }
+        let backup = e
+            .select(&code, None)
+            .unwrap_or_else(|| panic!("{}: {}", code, e.status));
+        assert_eq!(backup["fast_source"], "东财");
+        assert!(backup["bids"].is_null() && backup["asks"].is_null());
+        assert_eq!(backup["thscode"], code);
+        let at = stamp(&primary["asof"]).unwrap();
+        assert!(session::fresh(now(), at));
+        while at > now() {
+            thread::sleep(Wait::from_millis(100))
+        }
+        let restored = e.select(&code, Some(&primary)).unwrap();
+        assert_eq!(restored["fast_source"], "腾讯");
+        assert_eq!(restored["last_price"], primary["last_price"]);
+        eprintln!(
+            "{} 备用报价和主源恢复通过 · {}",
+            code,
+            clean(&restored["check"])
+        );
+        if code.ends_with(".SH") {
+            thread::sleep(Wait::from_secs(5));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
