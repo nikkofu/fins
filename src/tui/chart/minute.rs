@@ -3,13 +3,13 @@ use super::*;
 use std::{collections::BTreeMap, sync::mpsc};
 const PERIODS: [usize; 7] = [0, 1, 5, 15, 30, 60, 240];
 #[derive(Clone, Copy)]
-struct Point {
-    end: usize,
-    provisional: bool,
-    bar: Candle,
+pub(super) struct Point {
+    pub(super) end: usize,
+    pub(super) provisional: bool,
+    pub(super) bar: Candle,
 }
 type Reply = std::result::Result<Vec<Point>, &'static str>;
-fn clock(n: usize) -> String {
+pub(super) fn clock(n: usize) -> String {
     format!("{:02}:{:02}", n / 60, n % 60)
 }
 fn minute(t: Time) -> usize {
@@ -213,6 +213,7 @@ pub(in crate::tui) struct View {
     day: String,
     period: usize,
     tdx: bool,
+    pub(in crate::tui) review: bool,
     pin: Option<usize>,
     entries: BTreeMap<usize, (Vec<Point>, Instant)>,
     errors: BTreeMap<usize, (&'static str, Instant)>,
@@ -225,6 +226,7 @@ impl Default for View {
             day: String::new(),
             period: 240,
             tdx: false,
+            review: false,
             pin: None,
             entries: BTreeMap::new(),
             errors: BTreeMap::new(),
@@ -239,7 +241,7 @@ impl View {
     pub(in crate::tui) fn busy(&self) -> bool {
         self.active() && self.pending.is_some()
     }
-    pub(super) fn active(&self) -> bool {
+    pub(in crate::tui) fn active(&self) -> bool {
         self.period != 240
     }
     pub(super) fn reset(&mut self) {
@@ -365,6 +367,34 @@ impl View {
             });
         });
     }
+    pub(in crate::tui) fn replay(&self, code: &str, t: Time) -> Result<String> {
+        if !self.active() || self.symbol != code || self.day != date(t) {
+            return Err("请先打开当日分钟图".into());
+        }
+        let (data, _) = self
+            .entries
+            .get(&1)
+            .ok_or("需要完整的 1 分钟 K 线，按 [ ] 切到 1 分钟图".to_string())?;
+        let cutoff = self.pin.unwrap_or_else(|| minute(t)).min(minute(t));
+        let caution = if self.errors.contains_key(&1) {
+            " · 刷新失败，仅回看缓存"
+        } else {
+            ""
+        };
+        let source = if self.symbol.starts_with("SIM.") {
+            "演示"
+        } else if self.tdx {
+            "通达信"
+        } else {
+            "东财"
+        };
+        Ok(format!(
+            "{} · {} · 开盘区间回放{caution}\n{}",
+            code,
+            source,
+            super::opening::report(data, cutoff)?
+        ))
+    }
     pub(super) fn render(&self, app: &App, w: usize, h: usize) -> Vec<Line> {
         let t = app.reference_time();
         let pts = self.points(t);
@@ -392,13 +422,32 @@ impl View {
             ),
         )];
         let help = if w >= 46 {
-            " [ ] 周期   ← → 回看   End 跟随   Esc 返回"
+            " [ ] 周期  R 开盘回放  ← → 回看  End 跟随  Esc 返回"
         } else {
-            "[ ] 周期  ← → 回看  Esc 返回"
+            "[ ] 周期  R 回放  ← → 回看"
         };
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "请放大终端"));
             return finish(out, h, help);
+        }
+        if self.review {
+            let message = self
+                .replay(&self.symbol, t)
+                .unwrap_or_else(|e| e.to_string());
+            for part in message.lines() {
+                for x in wrap(part, w.max(1)) {
+                    out.push(simple(BASE, x));
+                }
+            }
+            return finish(
+                out,
+                h,
+                if app.offline || app.demo_time.is_some() {
+                    " ← → 回看   End 跟随   R 返回图表"
+                } else {
+                    " ← → 回看   End 跟随   g 请 AI 复核   R 返回图表"
+                },
+            );
         }
         if let Some((err, _)) = self.errors.get(&self.base()) {
             out.push(simple(GOLD, format!("更新失败 · {err}  [ ] 切换周期")))

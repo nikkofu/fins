@@ -497,6 +497,37 @@ impl App {
             room.push("已保留你正在编辑的问题".into());
             return;
         }
+        if self.chart.is_some() && self.minute.active() && self.minute.review {
+            if ch.job.is_some() {
+                room.push("请等当前任务结束后再复核回放".into());
+                return;
+            }
+            room.preview = None;
+            match self.minute.replay(&symbol, now()) {
+                Ok(summary) => {
+                    room.push(format!(
+                        "回放复核预览 · 仅发送以下摘要，不含对话或后续行情\n{summary}"
+                    ));
+                    room.preview = Some(compare::Preview {
+                        codes: vec![symbol],
+                        model: ch.model,
+                        made: Instant::now(),
+                        prompt: format!(
+                            "请用中文复核以下历史回放。仅使用截至所列时间的资料，解释量价能否支持突破、哪些事实会推翻判断，说明 T+1 风险。不读文件、不调用工具、不下单，不预测实际收益。\n{summary}"
+                        ),
+                    });
+                    room.push("60 秒内 /send 发送一次，/cancel 放弃。".into());
+                }
+                Err(e) => room.push(e.to_string()),
+            }
+            return;
+        }
+        if let Some(a) = self.radar.engine.latest(Some(&symbol), now())
+            && !self.paused
+        {
+            room.input.insert(&format!("请复核刚才的异动（{}）。哪些量价事实支持或反驳它？说明风险、失效条件和报价时间，不猜测新闻成因。",a.line()));
+            return;
+        }
         room.input.insert("这只股票现在值得关注吗？先说明行情时间和判断依据，再列出需要观察的价位、什么情况会推翻判断，以及 T+1 风险。");
     }
     pub(super) fn open_chat(&mut self) {
@@ -543,7 +574,12 @@ impl App {
         let sym = ch.active.clone().unwrap();
         let room = ch.rooms.get_mut(&sym).unwrap();
         match key {
-            Key::Esc => ch.active = None,
+            Key::Esc => {
+                if room.preview.take().is_some() {
+                    room.push("已取消未发送的预览".into())
+                }
+                ch.active = None;
+            }
             Key::Up if room.pending.is_some() && room.input.empty() => {
                 room.input.insert(&room.pending.take().unwrap());
             }
@@ -570,7 +606,7 @@ impl App {
                     room.preview = None;
                 }
                 if question == "/cancel" && room.preview.take().is_some() {
-                    room.push("已放弃多股对比".into());
+                    room.push("已放弃多股对比或回放复核".into());
                     return;
                 }
                 let demo = self.demo_time.is_some();
@@ -647,7 +683,7 @@ impl App {
                 }
                 if question == "/send" {
                     let Some(preview) = room.preview.take() else {
-                        room.push("请先输入 /compare 和股票代码".into());
+                        room.push("暂无待发送的内容，请重新预览".into());
                         return;
                     };
                     if local
@@ -656,7 +692,7 @@ impl App {
                         || !config()
                             .is_ok_and(|c| preview.codes.iter().all(|s| c.symbols.contains(s)))
                     {
-                        room.push("预览失效，请重新输入比较问题".into());
+                        room.push("预览失效，请重新准备问题".into());
                         return;
                     }
                     let Some(route) = ch.routes.get(ch.model).cloned() else {
@@ -666,7 +702,12 @@ impl App {
                     let (tx, rx) = mpsc::channel();
                     let flag = Arc::new(AtomicBool::new(false));
                     let cancel = flag.clone();
-                    ch.stage = "正在对比自选股".into();
+                    ch.stage = if preview.codes.len() == 1 {
+                        "正在复核开盘区间"
+                    } else {
+                        "正在对比自选股"
+                    }
+                    .into();
                     ch.started = Some(Instant::now());
                     ch.job = Some((sym, rx, flag));
                     thread::spawn(move || compare::ask(route, preview, cancel, tx));
@@ -1033,6 +1074,34 @@ impl App {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn dismissing_or_expiring_a_replay_discards_the_prompt() {
+        let mut app = App::default();
+        for dismiss in [true, false] {
+            app.conversation.active = Some("600000.SH".into());
+            let room = app
+                .conversation
+                .rooms
+                .entry("600000.SH".into())
+                .or_default();
+            room.preview = Some(compare::Preview {
+                codes: vec!["600000.SH".into()],
+                made: Instant::now() - Wait::from_secs(61),
+                model: 0,
+                prompt: "private fixture".into(),
+            });
+            if dismiss {
+                app.chat_key(Key::Esc, KeyModifiers::NONE);
+            } else {
+                room.input.insert("/send");
+                app.chat_key(Key::Enter, KeyModifiers::NONE);
+            }
+            let room = &app.conversation.rooms["600000.SH"];
+            assert!(room.preview.is_none() && room.history.is_empty() && !app.conversation.busy());
+            assert!(!room.lines.iter().any(|s| s.contains("private fixture")));
+        }
+    }
 
     #[test]
     fn cancelled_or_failed_turn_never_binds_a_session() {

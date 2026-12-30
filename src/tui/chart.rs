@@ -3,6 +3,7 @@
 use super::*;
 use chrono::NaiveDate;
 pub(super) mod minute;
+mod opening;
 
 pub(super) struct Inspection {
     pub(super) symbol: String,
@@ -587,6 +588,10 @@ impl App {
     fn navigate_chart(&mut self, key: Key) -> bool {
         let time = self.reference_time();
         if let Some(chart) = &mut self.chart {
+            if self.minute.active() && key == Key::Char('R') {
+                self.minute.review = !self.minute.review;
+                return true;
+            }
             if matches!(key, Key::Char('[' | ']')) {
                 self.minute.cycle(key == Key::Char('['));
                 return true;

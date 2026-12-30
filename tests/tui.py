@@ -176,6 +176,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"\r","日 K   SIM.C")
         for label in ["分时","1 分钟 K","5 分钟 K","15 分钟 K","30 分钟 K","60 分钟 K","日 K"]:
             check(b"]",label)
+            if label=="1 分钟 K":
+                check(b"R",("开盘区间回放","开盘半小时"))
+                check(b"\x1b[H","等待 10:00")
+                check(b"\x1b[F","开盘半小时")
+                check(b"R","跟随")
         check(b"aeb",("EMA12","EMA26","BOLL↑"))
         check(b"v",("MACD","DIF","DEA"))
         check(b"v","KDJ9")

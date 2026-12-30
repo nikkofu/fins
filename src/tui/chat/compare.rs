@@ -127,9 +127,14 @@ pub(super) fn ask(
     tx: mpsc::Sender<Event>,
 ) {
     let start = Instant::now();
+    let label = if preview.codes.len() == 1 {
+        "回放复核"
+    } else {
+        "对比结果"
+    };
     let text = match route.ask(&preview.prompt, &cancel, &mut None) {
         Ok(reply) => format!(
-            "对比结果  {}\n用量 {} Token · {:.1} 秒",
+            "{label}  {}\n用量 {} Token · {:.1} 秒",
             reply.answer,
             val(&reply.usage["total"]),
             start.elapsed().as_secs_f32()
