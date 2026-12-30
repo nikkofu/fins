@@ -337,7 +337,9 @@ fn context(d: &V, sym: &str, mode: &str) -> V {
     ] {
         quote[key] = q[key].clone();
     }
-    json!({"symbol":sym,"mode":mode,"checked":now().to_rfc3339(),"captured":d["captured"],"due":d["due"],
+    let original = rows(&d["plan"]["rules"]["symbols"]);
+    let included = (!original.is_empty()).then(|| original.iter().any(|x| x == sym));
+    json!({"symbol":sym,"mode":mode,"included_in_plan_screen":included,"checked":now().to_rfc3339(),"captured":d["captured"],"due":d["due"],
  "phase":d["plan"]["phase"],"quote":quote,"confirmed":d["plan"]["confirmed"],"next":d["plan"]["next"],
  "tracking":rows(&d["tracking"]).iter().find(|r|r["symbol"]==sym),
  "notes":d["notes"][sym],"reasons":d["plan"]["reasons"],

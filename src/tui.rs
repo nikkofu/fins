@@ -323,6 +323,7 @@ struct App {
     sort_key: usize,
     ascending: bool,
     focused_symbol: Option<String>,
+    configured_pool: Option<Vec<String>>,
     chart: Option<chart::Inspection>,
     minute: chart::minute::View,
     conversation: chat::Chat,
@@ -393,6 +394,7 @@ impl App {
                 }
             }
         }
+        self.configured_pool = config().ok().map(|c| c.symbols);
         self.load_screen();
         if !self.offline && self.tab == 0 {
             self.bridge.sync(&mut self.data);
@@ -577,6 +579,9 @@ pub fn launch(mode: &str) -> Result<()> {
             next = Instant::now() + Wait::from_secs(3)
         }
         if !app.offline && app.demo_time.is_none() {
+            if app.bridge.dirty {
+                app.configured_pool = config().ok().map(|c| c.symbols);
+            }
             if !app.paused || app.bridge.dirty {
                 app.fast.restore(&mut app.data);
             }

@@ -241,7 +241,10 @@ impl App {
         } else if price == hi && hi > lo {
             out.push("现价为当日最高价".into());
         }
-        if q["bridge"].is_string() {
+        let original = rows(&p["rules"]["symbols"]);
+        if !original.is_empty() && !original.contains(&q["thscode"]) {
+            out.push("本股未参与这份次日计划的筛选".into());
+        } else if q["bridge"].is_string() {
             out.push("尚未列入次日观察计划".into());
         }
         if self.demo_time.is_none() && !self.offline {

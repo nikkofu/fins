@@ -55,6 +55,45 @@ fn research_note(x: &V, d: &V) -> Vec<String> {
     lines
 }
 
+fn scope_notice(plan: &V, pool: Option<&[String]>) -> Option<String> {
+    if !plan.is_object() {
+        return None;
+    }
+    let Some(pool) = pool else {
+        return Some("无法读取当前自选，以下为原计划".into());
+    };
+    let original = rows(&plan["rules"]["symbols"]);
+    if original.is_empty() || original.iter().any(|s| !s.is_string()) {
+        return Some("原计划未记录完整自选范围，仅供回看".into());
+    }
+    let added = pool
+        .iter()
+        .filter(|s| !original.iter().any(|v| v == *s))
+        .collect::<Vec<_>>();
+    let removed = original
+        .iter()
+        .filter(|s| !pool.iter().any(|v| *s == v))
+        .count();
+    if added.is_empty() && removed == 0 {
+        return None;
+    }
+    let mut message = format!(
+        "原计划覆盖 {} 只，当前自选 {} 只",
+        original.len(),
+        pool.len()
+    );
+    if !added.is_empty() {
+        message += &format!(" · 新增 {} 只未参与筛选", added.len());
+        for sym in added.iter().take(3) {
+            message += &format!("  {sym}")
+        }
+    }
+    if removed > 0 {
+        message += &format!(" · 已移出 {removed} 只")
+    }
+    Some(message)
+}
+
 fn approval_lines(chief: &V) -> Vec<String> {
     let mut lines = Vec::new();
     let scope = &chief["scope"];
@@ -710,6 +749,11 @@ impl App {
                         rows(&plan["plans"]).len()
                     ),
                 ));
+                if self.demo_time.is_none()
+                    && let Some(message) = scope_notice(plan, self.configured_pool.as_deref())
+                {
+                    p.head.push((GOLD, message));
+                }
                 let decisions = rows(&plan["screens"]);
                 let plans = rows(&plan["plans"]);
                 if !decisions.is_empty() {
@@ -854,4 +898,18 @@ fn approval_scope_and_expiry_are_visible() {
     }
     chief["due"] = json!(now().timestamp_millis());
     assert!(approval_lines(&chief).join(" ").contains("已过期"));
+}
+
+#[test]
+fn plan_coverage_ignores_order_but_reports_changes() {
+    let plan = json!({"rules":{"symbols":["A","B"]}});
+    assert!(scope_notice(&plan, Some(&["B".into(), "A".into()])).is_none());
+    let notice = scope_notice(&plan, Some(&["C".into(), "A".into()])).unwrap();
+    assert!(notice.contains("未参与筛选  C") && notice.contains("已移出 1 只"));
+    assert!(
+        scope_notice(&json!({}), Some(&["C".into()]))
+            .unwrap()
+            .contains("未记录")
+    );
+    assert!(scope_notice(&plan, None).unwrap().contains("无法读取"));
 }
