@@ -367,6 +367,25 @@ impl View {
             });
         });
     }
+    pub(in crate::tui) fn signal(&self, d: &V, t: Time) -> Option<(bool, pulse::Alert)> {
+        if !self.tdx
+            || !self.active()
+            || self.review
+            || self.pin.is_some()
+            || self.errors.contains_key(&1)
+            || d["plan"]["day"] != date(t)
+            || d["plan"]["open"] != true
+        {
+            return None;
+        }
+        let q = rows(&d["quotes"]["item"])
+            .iter()
+            .find(|q| q["thscode"] == self.symbol)?;
+        if !sources::intraday(d, q, t) {
+            return None;
+        }
+        super::opening::live(&self.entries.get(&1)?.0, t, &self.symbol)
+    }
     pub(in crate::tui) fn replay(&self, code: &str, t: Time) -> Result<String> {
         if !self.active() || self.symbol != code || self.day != date(t) {
             return Err("请先打开当日分钟图".into());
@@ -448,6 +467,12 @@ impl View {
                     " ← → 回看   End 跟随   g 请 AI 复核   R 返回图表"
                 },
             );
+        }
+        if self.pin.is_none()
+            && !app.paused
+            && let Some(a) = app.radar.engine.latest(Some(&self.symbol), t)
+        {
+            out.push(simple(GOLD, format!(" {}   g 复核", a.line())));
         }
         if let Some((err, _)) = self.errors.get(&self.base()) {
             out.push(simple(GOLD, format!("更新失败 · {err}  [ ] 切换周期")))

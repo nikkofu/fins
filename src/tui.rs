@@ -614,6 +614,17 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.tdx.enabled,
             );
         }
+        if app.chart.is_some()
+            && app.tdx.enabled
+            && !app.paused
+            && !app.tdx.open
+            && (app.connected || app.fast.available())
+        {
+            let t = now();
+            if let Some((back, alert)) = app.minute.signal(&app.data, t) {
+                app.radar.engine.record_opening(back, alert, t);
+            }
+        }
         app.conversation.poll();
         app.draw()?;
         if !event::poll(

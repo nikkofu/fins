@@ -133,6 +133,7 @@ impl Alert {
 pub struct Pulse {
     tracks: BTreeMap<String, Track>,
     pub recent: VecDeque<Alert>,
+    opening_seen: BTreeMap<String, u8>,
     pub rules: Rules,
     pub invalid: bool,
     day: String,
@@ -156,9 +157,27 @@ impl Pulse {
                 && (0..60_000).contains(&(t.timestamp_millis() - a.at))
         })
     }
+    pub fn record_opening(&mut self, returned: bool, a: Alert, t: Time) {
+        if self.day != date(t)
+            || self.invalid
+            || !self.tracks.contains_key(&a.symbol)
+            || !(0..60000).contains(&(t.timestamp_millis() - a.at))
+        {
+            return;
+        }
+        let flags = self.opening_seen.entry(a.symbol.clone()).or_default();
+        let bit = if returned { 2 } else { 1 };
+        if *flags & bit != 0 {
+            return;
+        }
+        *flags |= bit;
+        self.recent.push_front(a);
+        self.recent.truncate(64);
+    }
     pub fn scan(&mut self, d: &V, t: Time) -> Vec<Alert> {
         if self.day != date(t) {
             self.tracks.clear();
+            self.opening_seen.clear();
             self.recent.clear();
             self.day = date(t);
         }
@@ -304,6 +323,29 @@ mod tests {
     }
     fn data(t: Time, p: f64, v: f64) -> V {
         json!({"status":"已同步","due":t.timestamp_millis()+300000,"plan":{"day":date(t),"open":true},"quotes":{"item":[{"thscode":"600000.SH","last_price":p,"price_change_ratio_pct":1.,"high_price":if p<10.{10.2}else{p},"low_price":p.min(9.),"volume":v,"asof":t.timestamp_millis()}]}})
+    }
+    #[test]
+    fn once_per_session_and_event_kind() {
+        let t = at();
+        let mut e = Pulse::default();
+        e.scan(&data(t, 10., 100.), t);
+        let a = Alert {
+            symbol: "600000.SH".into(),
+            at: t.timestamp_millis(),
+            price: 10.,
+            reason: "test".into(),
+            risk: false,
+            lag_ms: 0,
+        };
+        for k in [false, false, true, true] {
+            e.record_opening(k, a.clone(), t);
+        }
+        assert_eq!(e.recent.len(), 2);
+        e.scan(
+            &data(t + Duration::days(1), 10., 100.),
+            t + Duration::days(1),
+        );
+        assert!(e.opening_seen.is_empty());
     }
     #[test]
     fn crosses_and_volume_use_elapsed_time() {
