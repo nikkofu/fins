@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from tdx_query import bars, trades, flow_shares, dated_flows, SH
+from tdx_query import study_days, bars, trades, flow_shares, dated_flows, SH
 
 
 class Query(unittest.TestCase):
@@ -51,3 +51,16 @@ class Query(unittest.TestCase):
             self.assertFalse(dated_flows([dict(row,Amo=matrix)],history,t))
         with self.assertRaises(ValueError):
             dated_flows([row,row],history,t)
+
+    def test_study_keeps_missing_days_and_only_lags_flow(self):
+        now=dt.datetime(2026,12,30,12,tzinfo=SH)
+        calendar=[(now.date()-dt.timedelta(days=i)).strftime('%Y%m%d') for i in range(22,-1,-1)]
+        raw={k:[] for k in ('Time','Date','Open','Close','High','Low','Volume')}
+        records=[dict(day=calendar[-3],large_net=5),dict(day=calendar[-2],large_net=999)]
+        days=study_days(raw,calendar,records,now)
+        self.assertEqual(len(days),21)
+        self.assertEqual(days[-1]['day'],calendar[-2])
+        self.assertEqual(days[-1]['prior_net'],5)
+        self.assertEqual(days[-1]['bars'],[])
+        with self.assertRaises(ValueError):
+            study_days(raw,calendar+[calendar[-2]],records,now)

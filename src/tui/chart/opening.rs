@@ -2,8 +2,18 @@
 use super::minute::{Point, clock};
 use super::*;
 
-fn expected(i: usize) -> usize {
+pub(super) fn expected(i: usize) -> usize {
     if i < 120 { 571 + i } else { 781 + i - 120 }
+}
+
+pub(super) fn first_break(
+    bars: impl Iterator<Item = Candle>,
+    high: f64,
+    low: f64,
+) -> Option<(usize, bool)> {
+    bars.enumerate()
+        .find(|(_, bar)| bar.close > high || bar.close < low)
+        .map(|(i, bar)| (i, bar.close > high))
 }
 
 pub(super) fn report(points: &[Point], cutoff: usize) -> Result<String> {
@@ -53,12 +63,8 @@ pub(super) fn report(points: &[Point], cutoff: usize) -> Result<String> {
         ));
     }
     let tail = &data[30..];
-    if let Some((i, hit)) = tail
-        .iter()
-        .enumerate()
-        .find(|(_, x)| x.bar.close > high || x.bar.close < low)
-    {
-        let up = hit.bar.close > high;
+    if let Some((i, up)) = first_break(tail.iter().map(|x| x.bar), high, low) {
+        let hit = tail[i];
         out.push(format!(
             "{} 首次{}，分钟收盘 {:.2}",
             clock(hit.end),

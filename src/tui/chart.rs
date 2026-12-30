@@ -4,6 +4,7 @@ use super::*;
 use chrono::NaiveDate;
 pub(super) mod minute;
 mod opening;
+pub(super) mod study;
 
 pub(super) struct Inspection {
     pub(super) symbol: String,

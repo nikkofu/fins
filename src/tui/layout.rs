@@ -177,7 +177,10 @@ impl App {
             };
             page.head.truncate(1);
             let fast = if self.tdx.enabled {
-                format!(" T 分笔 / 历史 / 板块 / 资金   {}", self.fast.label())
+                format!(
+                    " T 分笔 / 历史 / 板块 / 资金   V 回测   {}",
+                    self.fast.label()
+                )
             } else {
                 self.fast.label()
             };

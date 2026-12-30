@@ -128,9 +128,51 @@ def dated_flows(records, history, now):
     return sorted(checked,key=lambda item:item["day"],reverse=True)
 
 
+def study_days(minutes, calendar, flows, now):
+    """Keep absent sessions as gaps and align money flows to the previous session."""
+    days = [str(d) for d in calendar if dt.datetime.strptime(str(d), "%Y%m%d").date() < now.date()
+            or (str(d)==now.strftime("%Y%m%d") and now.time()>=dt.time(15,1))]
+    if len(days)<22 or days!=sorted(set(days)):
+        raise ValueError()
+    days=days[-22:]
+    by_day={day:[] for day in days}
+    if "Value" in minutes:
+        minutes=minutes["Value"]
+    fields = ("Date","Time","Open","High","Low","Close","Volume")
+    for values in zip(*(minutes[k] for k in fields),strict=True):
+        day=str(values[0])
+        if day in by_day:
+            by_day[day].append(values)
+    amounts={row["day"]:row["large_net"] for row in flows}
+    result=[]
+    for prev, day in zip(days,days[1:]):
+        raw=by_day[day]
+        try:
+            series=bars(dict(zip(fields,zip(*raw))),day,False) if raw else []
+        except (ValueError,TypeError,OverflowError):
+            series=[]
+        result.append(dict(day=day,previous=prev,prior_net=amounts.get(prev),bars=series))
+    return result
+
+
+def study(tqs,code):
+    now=dt.datetime.now(SH)
+    dates=tqs.get_trading_dates(code[-2:],(now.date()-dt.timedelta(days=75)).strftime("%Y%m%d"),now.strftime("%Y%m%d"))
+    minutes=tqs._clean(tqs._tdx().get_his_dats(code,"","","1m","none",5520))
+    try:
+        records=tqs.get_exday_data(code,26)
+        history=tqs._clean(tqs._tdx().get_his_dats(code,"","","1d","none",26))
+        flows=dated_flows(records,history,now)
+    except (KeyError,ValueError,TypeError,AttributeError):
+        flows=[]
+    return study_days(minutes,dates,flows,now)
+
+
 def query(kind, code, day):
     sys.path.insert(0, os.getcwd())
     from tdxaidata import tqs
+    if kind=="study":
+        return study(tqs,code)
     if kind in ("day", "minute"):
         daily = kind == "day"
         # The public tabular helper omits Date and Time without pandas.
@@ -152,7 +194,7 @@ def query(kind, code, day):
 
 
 def run(kind, code):
-    if kind not in ("day","minute","ticks","groups","flows","dated") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
+    if kind not in ("day","minute","ticks","groups","flows","dated","study") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
         raise ValueError()
     if code not in tomllib.loads(Path('fins.toml').read_text())["symbols"]:
         raise ValueError()
@@ -162,9 +204,9 @@ def run(kind, code):
         subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "worker", kind, code, day],
                        cwd=folder, env={"HOME":folder,"TMPDIR":folder,"PATH":"/usr/bin:/bin"},
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=14, check=True)
+                       timeout=30 if kind=="study" else 14, check=True)
         p=Path(folder)/'result.json'
-        if p.is_symlink() or p.stat().st_size > 131072:
+        if p.is_symlink() or p.stat().st_size > (524288 if kind=="study" else 131072):
             raise ValueError()
         print(p.read_text())
 

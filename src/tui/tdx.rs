@@ -14,12 +14,15 @@ pub(super) fn query(symbol: &str, kind: &str) -> Reply {
         .env("PATH", "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
         .output()
         .map_err(|_| "无法启动行情查询")?;
-    if !out.status.success() || out.stdout.len() > 131072 {
+    if !out.status.success() || out.stdout.len() > if kind == "study" { 524288 } else { 131072 } {
         return Err("通达信查询失败，请稍后再试");
     }
     let data: V = serde_json::from_slice(&out.stdout).map_err(|_| "未取得有效数据")?;
     if rows(&data).is_empty() {
         return Err("暂无可用记录");
+    }
+    if kind == "study" {
+        return chart::study::summarize(&data);
     }
     Ok(data)
 }
@@ -32,7 +35,7 @@ pub(super) struct Detail {
     day: String,
     kind: usize,
     scroll: usize,
-    cache: [Option<(Reply, Instant)>; 5],
+    cache: [Option<(Reply, Instant)>; 6],
     pending: Option<(usize, mpsc::Receiver<Reply>)>,
 }
 impl Detail {
@@ -72,7 +75,7 @@ impl Detail {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some((self.kind, rx));
         let code = self.symbol.clone();
-        let kind = ["ticks", "day", "groups", "flows", "dated"][self.kind];
+        let kind = ["ticks", "day", "groups", "flows", "dated", "study"][self.kind];
         thread::spawn(move || {
             let _ = tx.send(query(&code, kind));
         });
@@ -83,7 +86,14 @@ impl Detail {
             format!(
                 " 通达信  /  {}   {}   {}",
                 self.symbol,
-                ["分笔成交", "历史日线", "所属板块", "资金分布", "日资金"][self.kind],
+                [
+                    "分笔成交",
+                    "历史日线",
+                    "所属板块",
+                    "资金分布",
+                    "日资金",
+                    "开盘突破回测"
+                ][self.kind],
                 if self.kind == 3 {
                     "日期未确认"
                 } else if self.kind == 4 {
@@ -97,6 +107,7 @@ impl Detail {
             0 => " 时间          价格       成交量(手) · 最近 200 条",
             1 => " 日期          开      高      低      收       成交量(股) · 不复权",
             2 => " 分类        板块名称",
+            5 => " 本地模拟 · 只用已结束交易日 · 向下翻阅逐日结果",
             4 => " 日期 / 档位     买入(万)      卖出(万)      净额(万)",
             _ => " 档位       买入占比    卖出占比    差值(百分点)",
         };
@@ -112,6 +123,10 @@ impl Detail {
                     } else {
                         n
                     }];
+                    if self.kind == 5 {
+                        entries.extend(wrap(x.as_str().unwrap_or_default(), w.max(1)));
+                        continue;
+                    }
                     if self.kind == 4 {
                         let summary = format!(
                             " {}   特大单和大单合计净额 {:+.2} 万元",
@@ -185,7 +200,7 @@ impl Detail {
         out.resize(h.saturating_sub(1), vec![]);
         out.push(vec![(
             TEAL,
-            " Tab 切换分笔 / 日线 / 板块 / 占比 / 日资金   ↑↓ 翻阅   T 或 Esc 返回".into(),
+            " Tab 切换分笔 / 日线 / 板块 / 占比 / 日资金 / 回测   ↑↓ 翻阅   T 或 Esc 返回".into(),
         )]);
         out
     }
@@ -196,7 +211,7 @@ impl App {
             return false;
         }
         if !self.tdx.open {
-            if key != Key::Char('T')
+            if !matches!(key, Key::Char('T' | 'V'))
                 || self.tab != 0
                 || self.help
                 || self.sources.is_some()
@@ -220,6 +235,13 @@ impl App {
                     ..Default::default()
                 };
             }
+            if key == Key::Char('V') {
+                self.tdx.kind = 5;
+                self.tdx.scroll = 0;
+            } else {
+                self.tdx.kind = 0;
+                self.tdx.scroll = 0;
+            }
             self.tdx.open = true;
             return true;
         }
@@ -229,11 +251,11 @@ impl App {
             Key::Tab | Key::Right | Key::Left | Key::BackTab => {
                 v.kind = (v.kind
                     + if matches!(key, Key::Left | Key::BackTab) {
-                        4
+                        5
                     } else {
                         1
                     })
-                    % 5;
+                    % 6;
                 v.scroll = 0
             }
             Key::Up | Key::Char('k') => v.scroll = v.scroll.saturating_sub(1),
