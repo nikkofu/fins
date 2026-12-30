@@ -305,6 +305,7 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    quick_add: watch::QuickAdd,
     sort_key: usize,
     ascending: bool,
     focused_symbol: Option<String>,
@@ -552,6 +553,10 @@ pub fn launch(mode: &str) -> Result<()> {
         }
         let k = match event::read()? {
             Event::Key(k) => k,
+            Event::Paste(text) if app.quick_add.active() => {
+                app.quick_add.paste(&text);
+                continue;
+            }
             Event::Paste(text) if app.conversation.open() => {
                 app.conversation.paste(&text);
                 continue;
@@ -559,6 +564,11 @@ pub fn launch(mode: &str) -> Result<()> {
             _ => continue,
         };
         if k.kind == KeyEventKind::Release {
+            continue;
+        }
+        let adding = app.quick_add.active();
+        app.quick_add.key(k.code, k.modifiers);
+        if adding {
             continue;
         }
         if app.conversation.open() {
@@ -646,6 +656,11 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.scroll = 0
             }
             Key::Char('q') => break,
+            Key::Char('n' | 'A')
+                if app.tab == 0 && !app.help && app.chart.is_none() && app.sources.is_none() =>
+            {
+                app.quick_add.open(app.offline || app.demo_time.is_some());
+            }
             Key::Char('s' | 'S') if app.tab == 0 && !app.help => {
                 if k.code == Key::Char('s') {
                     app.sort_key = (app.sort_key + 1) % watch::SORT.len();

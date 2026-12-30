@@ -166,10 +166,7 @@ impl App {
             page.head.truncate(1);
             page.head.push((
                 TEAL,
-                format!(
-                    " s {}{dir}  S 反向  @ /watch 自选",
-                    watch::SORT[self.sort_key]
-                ),
+                format!(" n 加自选  s {}{dir}  S 反向", watch::SORT[self.sort_key]),
             ));
             page.head
                 .push((DIM, format!("  {}", watch::table(&self.data, None, width))));
@@ -365,7 +362,7 @@ impl App {
         let (cols, lines) = terminal::size()?;
         let size = (cols.min(512), lines.min(200));
         let w = usize::from(size.0.saturating_sub(2)).max(1);
-        let frame: Vec<Line> = if self.conversation.open() {
+        let mut frame: Vec<Line> = if self.conversation.open() {
             self.conversation.frame(w, usize::from(size.1))
         } else if self.sources.is_some() && !self.help {
             self.source_frame(w, usize::from(size.1))
@@ -374,6 +371,7 @@ impl App {
         } else {
             self.frame(size.0, size.1)
         };
+        let add_cursor = self.quick_add.render(&mut frame, w);
         let mut buf = Vec::new();
         if size != self.size {
             self.previous.clear();
@@ -395,7 +393,7 @@ impl App {
                 queue!(buf, Ink(*color), Print(text))?;
             }
         }
-        if let Some((x, y)) = self.conversation.cursor() {
+        if let Some((x, y)) = add_cursor.or_else(|| self.conversation.cursor()) {
             queue!(buf, MoveTo(x, y), Show)?;
         } else if !buf.is_empty() {
             queue!(buf, Hide)?;

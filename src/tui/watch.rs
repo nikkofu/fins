@@ -198,6 +198,122 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
     line
 }
 
+#[derive(Default)]
+pub(super) struct QuickAdd {
+    input: Option<String>,
+    message: String,
+}
+impl QuickAdd {
+    pub fn open(&mut self, readonly: bool) {
+        if readonly {
+            self.message = "演示或离线只读，无法添加自选".into();
+        } else {
+            self.input = Some(String::new());
+            self.message.clear();
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.input.is_some()
+    }
+    pub fn paste(&mut self, text: &str) {
+        if let Some(input) = &mut self.input {
+            input.clear();
+            if let Some(code) = symbol(text) {
+                *input = code;
+                self.message.clear();
+            } else {
+                self.message = "请粘贴单个股票代码".into();
+            }
+        }
+    }
+    pub fn key(&mut self, key: Key, mods: KeyModifiers) {
+        let Some(input) = &mut self.input else {
+            self.message.clear();
+            return;
+        };
+        self.message.clear();
+        if mods.contains(KeyModifiers::CONTROL) {
+            match key {
+                Key::Char('c') => self.input = None,
+                Key::Char('u') => input.clear(),
+                _ => (),
+            }
+            return;
+        }
+        match key {
+            Key::Esc => self.input = None,
+            Key::Backspace => {
+                input.pop();
+            }
+            Key::Char(c) if c.is_ascii_alphanumeric() || c == '.' => {
+                if input.len() < 10 {
+                    input.push(c.to_ascii_uppercase());
+                }
+            }
+            Key::Enter => {
+                let Some(code) = symbol(input) else {
+                    self.message = "请输入六位代码或完整代码".into();
+                    return;
+                };
+                match add(&code) {
+                    Ok(n) => {
+                        self.input = None;
+                        self.message = format!("已添加 {code} · 自选 {n}/20 · 后台下次启动采集");
+                    }
+                    Err(why) => self.message = why.into(),
+                }
+            }
+            _ => (),
+        }
+    }
+    pub fn render(&self, frame: &mut [Line], width: usize) -> Option<(u16, u16)> {
+        if frame.len() < 3 || width < 34 {
+            return None;
+        }
+        let y = frame.len() - 2;
+        let Some(input) = &self.input else {
+            if !self.message.is_empty() {
+                frame[y] = vec![(GOLD, self.message.clone())];
+            }
+            return None;
+        };
+        let label = format!(" 添加自选  {input}");
+        let preview = symbol(input)
+            .map(|s| format!("  → {s}"))
+            .unwrap_or_default();
+        let x = label.width();
+        frame[y] = vec![(TEAL, label), (GOLD, preview)];
+        frame[y + 1] = vec![(
+            DIM,
+            if self.message.is_empty() {
+                if width >= 60 {
+                    " Enter 加入自选  Esc 取消  Ctrl+U 清空  ·  下次启动采集"
+                } else {
+                    " Enter 加入自选  Esc 取消"
+                }
+                .into()
+            } else {
+                self.message.clone()
+            },
+        )];
+        Some((x as u16, y as u16))
+    }
+}
+fn add(code: &str) -> std::result::Result<usize, &'static str> {
+    let text = fs::read_to_string("fins.toml").map_err(|_| "无法读取 fins.toml")?;
+    let current: List = toml::from_str(&text).map_err(|_| "自选配置无效")?;
+    if current.symbols.get_ref().iter().any(|s| s == code) {
+        return Err("已在自选池中 · Esc 返回");
+    }
+    if current.symbols.get_ref().len() >= 20 {
+        return Err("自选已满 20 只 · Esc 返回");
+    }
+    let edit = Edit::prepare(text, &format!("/add {code}")).map_err(|_| "配置校验失败")?;
+    let n = edit.symbols.len();
+    edit.apply().map_err(|_| "保存失败，请核对配置后重试")?;
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
