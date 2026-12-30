@@ -15,6 +15,19 @@ pub(super) fn clock(n: usize) -> String {
 fn minute(t: Time) -> usize {
     (t.hour() * 60 + t.minute()) as usize
 }
+// Request each market minute once, leaving five seconds for publication.
+// One extra check after each session covers a late closing candle.
+fn refresh_slot(t: Time) -> usize {
+    let n = minute(t);
+    if n < 570 {
+        return 0;
+    }
+    let target = n - usize::from(t.second() < 5);
+    match n {
+        570..=779 => target.clamp(569, 691),
+        _ => target.clamp(779, 901),
+    }
+}
 fn session_start(n: usize) -> Option<usize> {
     match n {
         571..=690 => Some(570),
@@ -215,9 +228,9 @@ pub(in crate::tui) struct View {
     tdx: bool,
     pub(in crate::tui) review: bool,
     pin: Option<usize>,
-    entries: BTreeMap<usize, (Vec<Point>, Instant)>,
+    entries: BTreeMap<usize, (Vec<Point>, usize)>,
     errors: BTreeMap<usize, (&'static str, Instant)>,
-    pending: Option<(usize, mpsc::Receiver<Reply>)>,
+    pending: Option<(usize, usize, mpsc::Receiver<Reply>)>,
 }
 impl Default for View {
     fn default() -> Self {
@@ -301,12 +314,20 @@ impl View {
                 ..Self::default()
             };
         }
-        if let Some((k, rx)) = &self.pending {
+        if let Some((k, slot, rx)) = &self.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Ok(Ok(points)) => {
-                    self.entries.insert(*k, (points, Instant::now()));
-                    self.errors.remove(k);
+                    let old = self.entries.get(k).and_then(|(v, _)| v.last());
+                    if points
+                        .last()
+                        .is_none_or(|x| old.is_some_and(|prev| x.end < prev.end))
+                    {
+                        self.errors.insert(*k, ("数据早于上次更新", Instant::now()));
+                    } else {
+                        self.entries.insert(*k, (points, *slot));
+                        self.errors.remove(k);
+                    }
                 }
                 other => {
                     self.errors.insert(
@@ -321,13 +342,15 @@ impl View {
             self.pending = None;
         }
         let k = self.base();
+        let slot = refresh_slot(t);
         if self
             .errors
             .get(&k)
             .is_some_and(|(err, time)| err.contains("无权限") || time.elapsed().as_secs() < 120)
-            || self.entries.get(&k).is_some_and(|(_, time)| {
-                demo || !session::trading(t) || time.elapsed().as_secs() < 60
-            })
+            || self
+                .entries
+                .get(&k)
+                .is_some_and(|(_, last)| demo || *last >= slot)
         {
             return;
         }
@@ -350,14 +373,14 @@ impl View {
                     }
                 })
                 .collect();
-            self.entries.insert(k, (points, Instant::now()));
+            self.entries.insert(k, (points, slot));
             return;
         }
         if offline || !valid_symbol(symbol) {
             return;
         }
         let (tx, rx) = mpsc::sync_channel(1);
-        self.pending = Some((k, rx));
+        self.pending = Some((k, slot, rx));
         let code = symbol.to_owned();
         thread::spawn(move || {
             let _ = tx.send(if tdx {
@@ -381,7 +404,9 @@ impl View {
         let q = rows(&d["quotes"]["item"])
             .iter()
             .find(|q| q["thscode"] == self.symbol)?;
-        if !sources::intraday(d, q, t) {
+        if !sources::intraday(d, q, t)
+            || stamp(&q["asof"]).is_none_or(|at| at > t || minute(at) < minute(t))
+        {
             return None;
         }
         super::opening::live(&self.entries.get(&1)?.0, t, &self.symbol)
@@ -592,6 +617,78 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_is_aligned_and_stops_after_final_check() {
+        let slot = |time: &str| refresh_slot(format!("2026-12-30T{time}+08:00").parse().unwrap());
+        assert_eq!(slot("10:00:59"), slot("10:01:04"));
+        assert_eq!(slot("10:01:05"), 601);
+        assert_eq!(slot("10:01:59"), 601);
+        assert_eq!(slot("11:30:05"), 690);
+        assert_eq!(slot("11:31:05"), 691);
+        assert_eq!(slot("12:59:59"), 691);
+        assert_eq!(slot("13:01:05"), 781);
+        assert_eq!(slot("15:00:04"), 899);
+        assert_eq!(slot("15:00:05"), 900);
+        assert_eq!(slot("23:59:59"), 901);
+    }
+    #[test]
+    fn minute_replay_respects_quote_time_and_cursor() {
+        let t: Time = "2026-12-30T10:01:20+08:00".parse().unwrap();
+        let mut v = View::default();
+        v.cycle(false);
+        v.poll("600000.SH", t, true, false, false);
+        let mut data = v.entries.remove(&0).unwrap().0;
+        data[30].bar.close = 12.;
+        data[30].bar.high = 12.;
+        v.tdx = true;
+        v.entries.insert(1, (data, 601));
+        let mut d = json!({"plan":{"day":date(t),"open":true},"quotes":{"item":[{"thscode":"600000.SH","fast_source":"通达信","asof":t.timestamp_millis(),"last_price":12,"low_price":9,"high_price":12,"volume":100,"price_change_ratio_pct":2}]}});
+        assert!(v.signal(&d, t).is_some());
+        v.pin = Some(600);
+        assert!(v.signal(&d, t).is_none());
+        v.pin = None;
+        v.review = true;
+        assert!(v.signal(&d, t).is_none());
+        v.review = false;
+        for delta in [-21, 1] {
+            d["quotes"]["item"][0]["asof"] =
+                json!((t + Duration::seconds(delta)).timestamp_millis());
+            assert!(v.signal(&d, t).is_none());
+        }
+    }
+    #[test]
+    #[ignore = "authorized TDX after-close replay using the first local watchlist symbol"]
+    fn replay_tdx_minutes_after_close() {
+        let t = now();
+        assert!(t.hour() >= 15, "请在当天收盘后检查");
+        let code = config().expect("自选配置无效").symbols.remove(0);
+        let raw = tdx_points(&code, t).expect("没有取得通达信当日分钟数据");
+        assert_eq!(raw.len(), 240);
+        let mut events = 0;
+        let mut returns = 0;
+        for (index, p) in raw.iter().enumerate() {
+            let check = t
+                .with_hour((p.end / 60) as u32)
+                .unwrap()
+                .with_minute((p.end % 60) as u32)
+                .unwrap()
+                .with_second(10)
+                .unwrap();
+            let signal = super::super::opening::live(&raw, check, &code);
+            let prefix = super::super::opening::live(&raw[..=index], check, &code);
+            assert_eq!(
+                signal.as_ref().map(|x| (x.0, x.1.at)),
+                prefix.as_ref().map(|x| (x.0, x.1.at))
+            );
+            if let Some((back, a)) = signal {
+                assert!((601..=897).contains(&p.end));
+                assert_eq!(a.price, p.bar.close);
+                if back { returns += 1 } else { events += 1 }
+            }
+        }
+        assert!(returns <= events && events <= 1);
+        eprintln!("240 个历史截止点与截断输入结果一致");
+    }
     #[test]
     fn lunch_and_gaps() {
         let t: Time = "2026-12-30T15:10:00+08:00".parse().unwrap();
