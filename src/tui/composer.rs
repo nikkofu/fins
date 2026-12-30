@@ -1,0 +1,292 @@
+//! Per-stock draft. Byte offsets for edits, graphemes for movement, cells for layout.
+use super::*;
+use unicode_segmentation::UnicodeSegmentation;
+
+const LIMIT: usize = 600;
+const COMMANDS: &[&str] = &[
+    "/context",
+    "/tools",
+    "/quote",
+    "/valuation",
+    "/quant",
+    "/history",
+    "/team ",
+    "/model",
+    "/role",
+    "/session",
+    "/stock ",
+    "/save",
+    "/resume",
+    "/reset",
+    "/pin ",
+    "/unpin",
+    "/clear",
+    "/new",
+    "/help",
+];
+#[derive(Default)]
+pub(super) struct Editor {
+    text: String,
+    pos: usize,
+    goal: Option<usize>,
+    recall: usize,
+    draft: Option<(String, usize)>,
+    limited: bool,
+}
+#[derive(Default)]
+struct Row {
+    text: String,
+    stops: Vec<(usize, usize)>,
+}
+impl Editor {
+    fn layout(&self, w: usize) -> (Vec<Row>, usize, usize) {
+        let mut rows = vec![];
+        let mut row = Row::default();
+        let mut x = 0;
+        let mut cursor = (0, 0);
+        for (byte, g) in self
+            .text
+            .grapheme_indices(true)
+            .chain(std::iter::once((self.text.len(), "")))
+        {
+            let size = g.width();
+            if x > 0 && (x + size > w || x == w && g.is_empty()) {
+                rows.push(row);
+                row = Row::default();
+                x = 0;
+            }
+            if byte == self.pos {
+                cursor = (rows.len(), x)
+            }
+            row.stops.push((byte, x));
+            if g == "\n" {
+                rows.push(row);
+                row = Row::default();
+                x = 0
+            } else {
+                row.text.push_str(g);
+                x += size;
+            }
+        }
+        rows.push(row);
+        (rows, cursor.0, cursor.1)
+    }
+    fn before(&self) -> usize {
+        self.text[..self.pos]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |v| v.0)
+    }
+    fn after(&self) -> usize {
+        self.pos
+            + self.text[self.pos..]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len)
+    }
+    fn edited(&mut self) {
+        self.goal = None;
+        self.recall = 0;
+        self.draft = None;
+        self.limited = false;
+        self.pos = self
+            .text
+            .grapheme_indices(true)
+            .map(|v| v.0)
+            .find(|&i| i >= self.pos)
+            .unwrap_or(self.text.len());
+    }
+    pub fn insert(&mut self, s: &str) {
+        let filtered: String = s
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ")
+            .chars()
+            .filter(|&c| {
+                c == '\n'
+                    || (!c.is_control()
+                        && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            })
+            .collect();
+        if self.text.chars().count() + filtered.chars().count() > LIMIT {
+            self.limited = true;
+            return;
+        }
+        self.text.insert_str(self.pos, &filtered);
+        self.pos += filtered.len();
+        self.edited();
+    }
+    pub fn take(&mut self) -> String {
+        std::mem::take(self).text
+    }
+    fn recall(&mut self, history: &[(String, String)], back: bool) {
+        let questions: Vec<_> = history.iter().rev().filter(|(r, _)| r == "user").collect();
+        if back {
+            if self.recall >= questions.len() {
+                return;
+            }
+            if self.recall == 0 {
+                self.draft = Some((self.text.clone(), self.pos));
+            }
+            self.recall += 1;
+        } else if self.recall > 0 {
+            self.recall -= 1;
+            if self.recall == 0 {
+                if let Some((text, pos)) = self.draft.take() {
+                    self.text = text;
+                    self.pos = pos;
+                }
+                return;
+            }
+        } else {
+            return;
+        }
+        self.text = questions[self.recall - 1].1.clone();
+        self.pos = self.text.len();
+    }
+    pub fn key(&mut self, key: Key, m: KeyModifiers, w: usize, history: &[(String, String)]) {
+        let ctrl = m.contains(KeyModifiers::CONTROL);
+        if !matches!(key, Key::Up | Key::Down) {
+            self.goal = None
+        }
+        self.limited = false;
+        match key {
+            Key::Left => self.pos = self.before(),
+            Key::Right => self.pos = self.after(),
+            Key::Home | Key::Char('a') if ctrl => self.pos = 0,
+            Key::End | Key::Char('e') if ctrl => self.pos = self.text.len(),
+            Key::Home => self.pos = self.text[..self.pos].rfind('\n').map_or(0, |i| i + 1),
+            Key::End => {
+                self.pos += self.text[self.pos..]
+                    .find('\n')
+                    .unwrap_or(self.text.len() - self.pos)
+            }
+            Key::Backspace => {
+                let prev = self.before();
+                self.text.drain(prev..self.pos);
+                self.pos = prev;
+                self.edited();
+            }
+            Key::Delete => {
+                let next = self.after();
+                self.text.drain(self.pos..next);
+                self.edited();
+            }
+            Key::Up | Key::Down => {
+                let (rows, y, x) = self.layout(w);
+                let prev = key == Key::Up;
+                if (prev && y == 0) || (!prev && y + 1 == rows.len()) {
+                    self.goal = None;
+                    self.recall(history, prev);
+                    return;
+                }
+                let goal = *self.goal.get_or_insert(x);
+                let line = &rows[if prev { y - 1 } else { y + 1 }];
+                self.pos = line
+                    .stops
+                    .iter()
+                    .min_by_key(|(_, col)| col.abs_diff(goal))
+                    .unwrap()
+                    .0;
+            }
+            Key::Char('p' | 'n') if ctrl => self.recall(history, key == Key::Char('p')),
+            Key::Char('u') if ctrl => {
+                self.text.drain(..self.pos);
+                self.pos = 0;
+                self.edited();
+            }
+            Key::Char('k') if ctrl => {
+                self.text.truncate(self.pos);
+                self.edited();
+            }
+            Key::Char('j') if ctrl => self.insert("\n"),
+            Key::Enter if m.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
+                self.insert("\n")
+            }
+            Key::Tab if self.text.starts_with('/') => {
+                if let Some(cmd) = COMMANDS.iter().find(|x| x.starts_with(&self.text)) {
+                    self.text = cmd.to_string();
+                    self.pos = self.text.len();
+                    self.edited();
+                }
+            }
+            Key::Char(c) if !ctrl && !c.is_control() => self.insert(&c.to_string()),
+            _ => (),
+        }
+    }
+    pub fn draw(&self, w: usize, max: usize, sym: &str) -> (Vec<Line>, usize, usize, String) {
+        let (rows, y, x) = self.layout(w);
+        let start = (y + 1).saturating_sub(max);
+        let mut lines = vec![];
+        for (i, row) in rows.iter().enumerate().skip(start).take(max) {
+            let prefix = if i == 0 {
+                " › "
+            } else if i == y {
+                " ▸ "
+            } else {
+                " │ "
+            };
+            let body = if self.text.is_empty() {
+                (DIM, format!("问问 {sym} 的走势、估值与风险…   / 查看命令"))
+            } else {
+                (BASE, row.text.clone())
+            };
+            lines.push(vec![(if i == y { TEAL } else { DIM }, prefix.into()), body]);
+        }
+        let hint = if self.limited {
+            "超过 600 字，未插入，请缩短内容".to_string()
+        } else if self.text.starts_with('/') && !self.text.contains(' ') {
+            let options = COMMANDS
+                .iter()
+                .filter(|s| s.starts_with(&self.text))
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>();
+            if options.is_empty() {
+                "未知命令 · /help".into()
+            } else {
+                format!("Tab 补全  {}", options.join("  "))
+            }
+        } else {
+            format!(
+                "{} / 600   第 {} / {} 行   ↑↓ 移动或历史",
+                self.text.chars().count(),
+                y + 1,
+                rows.len()
+            )
+        };
+        (lines, x + 3, y - start, hint)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grapheme_cursor_and_recall() {
+        let mut e = Editor::default();
+        let h = vec![("user".into(), "旧问题".into())];
+        e.insert("中👩‍💻e\u{301}");
+        e.key(Key::Left, KeyModifiers::NONE, 12, &h);
+        e.key(Key::Backspace, KeyModifiers::NONE, 12, &h);
+        assert_eq!(e.text, "中e\u{301}");
+        e.key(Key::Up, KeyModifiers::NONE, 12, &h);
+        assert_eq!(e.text, "旧问题");
+        e.key(Key::Down, KeyModifiers::NONE, 12, &h);
+        e.insert("A");
+        assert_eq!(e.text, "中Ae\u{301}");
+        e.key(Key::Delete, KeyModifiers::NONE, 12, &h);
+        assert_eq!(e.text, "中A");
+    }
+    #[test]
+    fn wrapped_lines_and_paste() {
+        let mut e = Editor::default();
+        e.insert("中ABC\r\n甲乙");
+        assert_eq!(e.text, "中ABC\n甲乙");
+        e.key(Key::Up, KeyModifiers::NONE, 10, &[]);
+        e.insert("!");
+        assert_eq!(e.text, "中AB!C\n甲乙");
+        e.insert(&"x".repeat(601));
+        assert!(e.limited);
+        assert_eq!(e.draw(4, 2, "S").0.len(), 2);
+    }
+}

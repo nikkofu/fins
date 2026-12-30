@@ -35,7 +35,7 @@ struct Room {
     selection: Option<String>,
     sessions: BTreeMap<String, (String, usize)>,
     lines: Vec<String>,
-    input: String,
+    input: composer::Editor,
     extra: V,
 }
 impl Room {
@@ -113,9 +113,22 @@ pub(super) struct Chat {
     model: usize,
     routes: Vec<agents::ChatRoute>,
     scroll: usize,
+    caret: Option<(u16, u16)>,
+    width: usize,
+    started: Option<Instant>,
+    stage: String,
+    details: bool,
     job: Option<(String, mpsc::Receiver<Event>, Arc<AtomicBool>)>,
 }
 impl Chat {
+    pub(super) fn cursor(&self) -> Option<(u16, u16)> {
+        self.active.as_ref().and(self.caret)
+    }
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(sym) = &self.active {
+            self.rooms.get_mut(sym).unwrap().input.insert(text);
+        }
+    }
     pub(super) fn open(&self) -> bool {
         self.active.is_some()
     }
@@ -130,9 +143,20 @@ impl Chat {
         loop {
             match receiver.try_recv() {
                 Ok(_) if cancel.load(Ordering::Relaxed) => (),
-                Ok(Event::Line(line)) => room.push(line),
+                Ok(Event::Line(line)) => {
+                    if line.starts_with("正在取证") || line.starts_with("本地工具") {
+                        self.stage = line.clone();
+                    }
+                    room.push(line);
+                }
                 Ok(Event::Data(value)) => {
-                    room.push(format!("同花顺 · {}", value));
+                    room.push(format!(
+                        "✓ MCP {} · {} 个字段 · 本机核验 {}",
+                        clean(&value["tool"]),
+                        value["values"].as_object().map_or(0, |m| m.len()),
+                        clean(&value["checked"])
+                    ));
+                    room.push(format!("↳ MCP · {}", value));
                     let key = if value["tool"] == "get_a_share_prices_snapshot" {
                         "quote"
                     } else {
@@ -155,13 +179,16 @@ impl Chat {
                     if cancel.load(Ordering::Relaxed) {
                         room.push("已取消".into());
                     }
+                    if let Some(t) = self.started.take() {
+                        room.push(format!("╰─ 本轮结束 · {:.1} 秒", t.elapsed().as_secs_f32()));
+                    }
                     self.job = None;
                     break;
                 }
             }
         }
     }
-    pub(super) fn frame(&self, w: usize, h: usize) -> Vec<Line> {
+    pub(super) fn frame(&mut self, w: usize, h: usize) -> Vec<Line> {
         let sym = self.active.as_ref().unwrap();
         let room = &self.rooms[sym];
         let route = self
@@ -192,7 +219,14 @@ impl Chat {
         ];
         let mut lines = vec![];
         for s in &room.lines {
-            let color = if s.starts_with("你  ") {
+            if s.starts_with("↳ ") && !self.details {
+                continue;
+            }
+            let color = if s.starts_with("↳ ") || s.starts_with("╰─") {
+                DIM
+            } else if s.starts_with("! ") || s.contains("未自动重试") {
+                RED
+            } else if s.starts_with("你  ") {
                 GOLD
             } else if s.starts_with("回答") {
                 BASE
@@ -203,28 +237,49 @@ impl Chat {
                 lines.extend(wrap(paragraph, w).into_iter().map(|x| vec![(color, x)]));
             }
         }
-        let input = wrap(&format!("› {}▏", room.input), w);
-        let available = h.saturating_sub(out.len() + 3 + input.len().min(3));
-        let end = lines.len() - self.scroll.min(lines.len().saturating_sub(available));
+        self.caret = None;
+        if w < 16 || h < 8 {
+            return vec![vec![(GOLD, "请放大终端".into())]];
+        }
+        self.width = w - 4;
+        let (input, x, y, hint) = room
+            .input
+            .draw(self.width, (h / 3).clamp(1, 8).min(h - 7), sym);
+        let available = h.saturating_sub(out.len() + 3 + input.len());
+        self.scroll = self.scroll.min(lines.len().saturating_sub(available));
+        let end = lines.len() - self.scroll;
         out.extend(lines.drain(end.saturating_sub(available)..end));
-        out.resize(h.saturating_sub(3 + input.len().min(3)), vec![]);
-        let status = self
-            .job
-            .as_ref()
-            .map(|v| format!(" {} 处理中 · Ctrl+C 取消", v.0))
-            .unwrap_or_else(|| " /help 命令   /context 证据   /clear 清空".into());
-        out.push(vec![(DIM, status)]);
+        out.resize(h - 3 - input.len(), vec![]);
+        let status = if let Some((symbol, _, cancel)) = &self.job {
+            let elapsed = self.started.map(|v| v.elapsed()).unwrap_or_default();
+            let dots = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+            let stage = if cancel.load(Ordering::Relaxed) {
+                "正在取消"
+            } else {
+                &self.stage
+            };
+            format!(
+                " {}  {} · {} · {:.1}s   Ctrl+C 取消",
+                dots[(elapsed.as_millis() / 100 % 10) as usize],
+                symbol,
+                stage,
+                elapsed.as_secs_f32()
+            )
+        } else if self.scroll > 0 {
+            format!(" ↑ 回看中 · 距底部 {} 行   PgDn 返回", self.scroll)
+        } else {
+            format!(" {hint}")
+        };
+        out.push(vec![(if self.busy() { GOLD } else { DIM }, status)]);
         out.push(vec![(DIM, "─".repeat(w))]);
-        out.extend(
-            input
-                .iter()
-                .skip(input.len().saturating_sub(3))
-                .map(|s| vec![(BASE, s.clone())]),
-        );
-        out.push(vec![(
-            TEAL,
-            " Esc 收起   PgUp/Dn 滚动   F3 角色   F4 模型".into(),
-        )]);
+        self.caret = Some((x.min(w - 1) as u16, (out.len() + y) as u16));
+        out.extend(input);
+        let footer = if w >= 79 {
+            " Enter 发送  Ctrl+J 换行  ↑↓ 历史  Tab 补全  F6 工具详情  PgUp/Dn 回看  Esc 收起"
+        } else {
+            " Enter 发送  Ctrl+J 换行  Esc 收起"
+        };
+        out.push(vec![(TEAL, footer.into())]);
         out.truncate(h);
         out
     }
@@ -326,14 +381,16 @@ fn run(
             let _ = tx.send(Event::Line("上下文过长，请清空后重试".into()));
             return;
         }
+        let began = Instant::now();
         let reply = match route.ask(&prompt, &cancel, &mut session) {
             Ok(r) => r,
             Err(e) => provider::Reply::from_error(&e.to_string()),
         };
         let _ = tx.send(Event::Line(format!(
-            "第 {} 次推理 · 已报 Token {}",
+            "第 {} 次推理 · 已报 Token {} · {:.1}s",
             round + 1,
-            val(&reply.usage["total"])
+            val(&reply.usage["total"]),
+            began.elapsed().as_secs_f32()
         )));
         if reply.failure.is_some() {
             let hint = if matches!(reply.failure, Some("auth" | "quota" | "rate")) {
@@ -356,12 +413,38 @@ fn run(
         let tool = reply.answer.trim();
         if round == 0 && matches!(tool, "/quant" | "/history") {
             let _ = tx.send(Event::Line(format!("本地工具  {tool}")));
-            let sym = input["context"]["symbol"].as_str().unwrap_or_default();
+            let sym = input["context"]["symbol"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let began = Instant::now();
             input["tool_result"] = if tool == "/quant" {
-                quant(sym)
+                quant(&sym)
             } else {
                 history.clone()
             };
+            let n = if tool == "/history" {
+                rows(&input["tool_result"]).len()
+            } else {
+                input["tool_result"]["by_entry"]["matched"]
+                    .as_u64()
+                    .unwrap_or_default() as usize
+            };
+            let unit = if tool == "/history" {
+                "根日线"
+            } else {
+                "笔配对"
+            };
+            let _ = tx.send(Event::Line(if input["tool_result"].is_null() {
+                format!("! {tool} 无可核验证据")
+            } else {
+                format!("✓ {tool} · {sym} · {n} {unit}")
+            }));
+            let _ = tx.send(Event::Line(format!(
+                "↳ {tool} · {} ms · {}",
+                began.elapsed().as_millis(),
+                input["tool_result"]
+            )));
             if session.is_some() {
                 input["dialog"] = json!([]);
             }
@@ -418,6 +501,10 @@ impl App {
             Key::Esc => ch.active = None,
             Key::PageUp => ch.scroll = ch.scroll.saturating_add(6),
             Key::PageDown => ch.scroll = ch.scroll.saturating_sub(6),
+            Key::F(6) => {
+                ch.details = !ch.details;
+                ch.scroll = 0;
+            }
             Key::F(3) => ch.role = (ch.role + 1) % ROLES.len(),
             Key::F(4) => ch.model = (ch.model + 1) % ch.routes.len().max(1),
             Key::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -425,15 +512,12 @@ impl App {
                     flag.store(true, Ordering::Relaxed)
                 }
             }
-            Key::Backspace => {
-                room.input.pop();
-            }
-            Key::Char(c) if !c.is_control() && room.input.chars().count() < 600 => {
-                room.input.push(c)
-            }
-            Key::Enter if ch.job.is_none() => {
+            Key::Enter
+                if ch.job.is_none()
+                    && !modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
                 ch.scroll = 0;
-                let question = std::mem::take(&mut room.input).trim().to_owned();
+                let question = room.input.take().trim().to_owned();
                 let demo = self.demo_time.is_some();
                 let local = demo || self.offline;
                 let mode = if demo {
@@ -552,6 +636,18 @@ impl App {
                         room.push("本股会话已清空".into());
                         return;
                     }
+                    "/tools" => {
+                        ch.details = !ch.details;
+                        room.push(
+                            if ch.details {
+                                "工具详情已展开"
+                            } else {
+                                "工具详情已折叠"
+                            }
+                            .into(),
+                        );
+                        return;
+                    }
                     "/context" => {
                         room.push(format!("本股证据  {ctx}"));
                         room.push(format!(
@@ -562,7 +658,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/pin 备注 · /unpin · /stock 完整代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/tools 展开工具 · /pin 备注 · /unpin · /stock 完整代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {
@@ -592,7 +688,7 @@ impl App {
                     let tool = question[1..].to_string();
                     let symbol = sym.clone();
                     room.extra[&tool] = V::Null;
-                    room.push(format!("同花顺 MCP · {tool}"));
+                    room.push(format!("╭─ 同花顺 MCP · {tool} · {sym}"));
                     thread::spawn(move || {
                         let value = Command::new("python3")
                             .args(["-I", "scripts/stock_mcp.py", &tool, &symbol])
@@ -673,7 +769,7 @@ impl App {
                         },
                         route.0
                     ));
-                    room.history.push(("user".into(), question));
+                    room.history.push(("user".into(), question.clone()));
                     if room.history.len() > 95 {
                         room.history.drain(..2);
                         for (_, n) in room.sessions.values_mut() {
@@ -684,9 +780,17 @@ impl App {
                     let role = ch.role;
                     thread::spawn(move || run(route, input, role, tx, cancel, history));
                 }
+                ch.stage = if question.starts_with('/') && !question.starts_with("/team ") {
+                    format!("MCP {question}")
+                } else {
+                    "准备上下文".into()
+                };
+                ch.started = Some(Instant::now());
                 ch.job = Some((sym, rx, flag));
             }
-            _ => (),
+            _ => room
+                .input
+                .key(key, modifiers, ch.width.max(1), &room.history),
         }
     }
 }

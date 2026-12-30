@@ -12,9 +12,11 @@ use std::{
     net::TcpStream,
     time::{Duration as Wait, Instant},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 mod chart;
 mod chat;
+mod composer;
 mod history;
 pub(crate) use history::active_window;
 mod layout;
@@ -57,7 +59,13 @@ const SERVER: &str = "127.0.0.1:17861";
 struct Terminal;
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = execute!(stdout(), ResetColor, Show, LeaveAlternateScreen);
+        let _ = execute!(
+            stdout(),
+            event::DisableBracketedPaste,
+            ResetColor,
+            Show,
+            LeaveAlternateScreen
+        );
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -220,17 +228,19 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
     let mut lines = vec![];
     let mut line = String::new();
     let mut n = 0;
-    for ch in s.chars().take(4096) {
-        if ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+    for g in s.graphemes(true).take(4096) {
+        if g.chars().any(|ch| {
+            ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        }) {
             continue;
         }
-        let size = ch.width().unwrap_or(0);
+        let size = g.width();
         if n + size > width && !line.is_empty() {
             lines.push(std::mem::take(&mut line));
             n = 0
         }
         if size <= width {
-            line.push(ch);
+            line.push_str(g);
             n += size
         }
     }
@@ -512,7 +522,13 @@ pub fn launch(mode: &str) -> Result<()> {
     }));
     terminal::enable_raw_mode()?;
     let _guard = Terminal;
-    execute!(stdout(), EnterAlternateScreen, Hide, Clear(ClearType::All))?;
+    execute!(
+        stdout(),
+        EnterAlternateScreen,
+        event::EnableBracketedPaste,
+        Hide,
+        Clear(ClearType::All)
+    )?;
     let mut tag = String::new();
     let mut next = Instant::now();
     loop {
@@ -523,7 +539,7 @@ pub fn launch(mode: &str) -> Result<()> {
         app.conversation.poll();
         app.draw()?;
         if !event::poll(if app.conversation.busy() {
-            Wait::from_millis(150)
+            Wait::from_millis(100)
         } else if app.paused {
             Wait::from_secs(60)
         } else {
@@ -531,8 +547,13 @@ pub fn launch(mode: &str) -> Result<()> {
         })? {
             continue;
         }
-        let Event::Key(k) = event::read()? else {
-            continue;
+        let k = match event::read()? {
+            Event::Key(k) => k,
+            Event::Paste(text) if app.conversation.open() => {
+                app.conversation.paste(&text);
+                continue;
+            }
+            _ => continue,
         };
         if k.kind == KeyEventKind::Release {
             continue;

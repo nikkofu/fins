@@ -378,6 +378,11 @@ impl App {
                 queue!(buf, Ink(*color), Print(text))?;
             }
         }
+        if let Some((x, y)) = self.conversation.cursor() {
+            queue!(buf, MoveTo(x, y), Show)?;
+        } else if !buf.is_empty() {
+            queue!(buf, Hide)?;
+        }
         self.previous = frame;
         let mut out = stdout().lock();
         out.write_all(&buf)?;
