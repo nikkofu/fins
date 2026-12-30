@@ -688,7 +688,7 @@ impl App {
                 let supplemental = current.is_some_and(|q| q["bridge"].is_string());
                 let has_quote =
                     current.is_some_and(|q| !supplemental || q["last_price"].is_number());
-                let ctx = context(
+                let mut ctx = context(
                     &self.data,
                     &sym,
                     if has_quote && supplemental {
@@ -699,6 +699,12 @@ impl App {
                         "暂无本股报价，仅参考此次查询返回的时间和数据"
                     },
                 );
+                if !self.paused
+                    && self.connected
+                    && let Some(a) = self.radar.engine.latest(Some(&sym), now())
+                {
+                    ctx["recent_alert"] = json!(a);
+                }
                 match question.as_str() {
                     "" => return,
                     "/save" | "/resume" if !demo => {

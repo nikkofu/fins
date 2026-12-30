@@ -30,7 +30,7 @@ details[open]{border-color:#39505d}#budget{line-height:1.8}
 <main><section><div class="row"><div><span id="symbol"></span><span id="price"></span>　<span id="pct"></span></div><small id="quoteAt"></small><div id="ranges"></div></div>
 <div id="tools"><button id="sma" class="on">MA 5/20</button><button id="bands">BOLL 20</button><button id="ema">EMA 12/26</button><button id="subchart">副图 · 关闭</button><button id="clearStudy">清除指标</button><span class="divider"></span>
 <button id="trend">趋势线</button><button id="level">水平线</button><button id="alarm">价格提醒</button><button id="undo">撤销</button><small id="hint">标注保存在本机浏览器</small></div>
-<div id="notices" role="status"></div><div id="ohlc"></div><canvas aria-label="日线与成交量"></canvas>
+<div id="pulse" role="status" style="color:#fac774;line-height:1.8"></div><div id="notices" role="status"></div><div id="ohlc"></div><canvas aria-label="日线与成交量"></canvas>
 <div class="row sub"><span>日 K · 不复权　指标跟随光标</span><span>滚轮缩放 · 拖动回看 · 双击复位</span></div></section>
 <aside><h2>自选行情</h2><div id="watch"></div><hr>
 <h2 class="row">次日观察 <b id="next"></b></h2><p id="phase"></p><div id="status"></div><hr><h2>为什么入选或落选</h2><p style="white-space:pre-line" id="notes"></p><details id="provenance"><summary>行情时间与来源</summary><p class="sub" id="explain"></p></details><div id="flows"></div></aside>
@@ -206,8 +206,13 @@ function activeCandle(series,q,captured,phase,status){
  next.push([day,o,h,l,p,v]);
  return [next,time(asof).slice(11)<'15:00'?'盘中临时柱':'收盘时段快照'];
 }
-let dueAt=0,serverOK=false;
+let dueAt=0,serverOK=false,pulseRows=[];
+function showPulse(){
+ const now=Date.now();
+ txt('#pulse',!initial&&serverOK&&now<dueAt?pulseRows.filter(a=>a.at<=now&&now-a.at<60000).slice(0,3).map(a=>time(a.at).slice(11)+' '+a.symbol+' '+a.reason).join('　'):'');
+}
 function freshness(){
+ showPulse();
  if(currentMission?.approval && Date.now()>=currentMission.due)showScope(currentMission);
  if(!initial&&serverOK&&dueAt&&Date.now()>dueAt+120000){
   txt('#sync','行情更新延迟，请检查后台服务');$('#sync').style.color='#fac774'
@@ -215,7 +220,7 @@ function freshness(){
 }
 if(!initial)setInterval(freshness,15000);
 function update(D){
- serverOK=true;dueAt=D.due||0;
+ serverOK=true;dueAt=D.due||0;pulseRows=Array.isArray(D.alerts)?D.alerts:[];
  txt('#sync',D.status?.startsWith('采集失败')?'更新失败，显示上次行情':D.status||'已保存行情');
  $('#sync').style.color=D.status&&D.status!=='已同步'?'#fac774':'';
  if(D.due)txt('#due','下次更新 '+time(D.due));

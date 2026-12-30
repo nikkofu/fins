@@ -182,6 +182,7 @@ fn research_snapshot(mut data: V) -> V {
                 field.as_str(),
                 "captured"
                     | "quotes"
+                    | "alerts"
                     | "plan"
                     | "goal"
                     | "hot"
@@ -258,6 +259,15 @@ fn research(c: &Config, d: &V) -> V {
     out
 }
 fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) -> V {
+    publish_alerts(feed, c, status, delay, None)
+}
+fn publish_alerts(
+    feed: &Feed,
+    c: &Config,
+    status: &str,
+    delay: u64,
+    alerts: Option<&mut pulse::Pulse>,
+) -> V {
     let mut data = desk::payload().unwrap_or_else(|_| json!({}));
     data["flows"] = flows::snapshot(c);
     data["build"] = json!(env!("FINS_BUILD"));
@@ -278,6 +288,13 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) -> V {
     data["due"] = json!(now().timestamp_millis() + delay as i64 * 1000);
     if status.starts_with("采集失败") {
         data["agents"] = json!({"error":"采集失败，待执行研究已撤销"})
+    }
+    if let Some(engine) = alerts {
+        engine.configure();
+        let events = engine.scan(&data, now());
+        if !events.is_empty() {
+            data["alerts"] = json!(events);
+        }
     }
     let next = Publication::new(&data);
     *feed.write().unwrap() = next;
@@ -306,6 +323,7 @@ pub fn run(c: &mut Config) -> Result<()> {
             .status();
     }
     let mut retry = session::Retry::default();
+    let mut engine = pulse::Pulse::default();
     let mut last_scan = breadth::cached()["checked"].as_i64().unwrap_or_default();
     loop {
         let start = std::time::Instant::now();
@@ -369,7 +387,7 @@ pub fn run(c: &mut Config) -> Result<()> {
                 }
                 delay = timing.delay(collection_s, captured.elapsed().as_secs());
                 drop(snapshot);
-                let snapshot = publish(&feed, c, status, delay);
+                let snapshot = publish_alerts(&feed, c, status, delay, Some(&mut engine));
                 degraded = status != "已同步"
                     || snapshot["plan"]["quote_state"] == "awaiting_open"
                     || rows(&snapshot["news"]).is_empty()

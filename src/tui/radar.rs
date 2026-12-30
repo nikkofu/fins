@@ -129,6 +129,20 @@ impl App {
         } else {
             compare(&self.data, t, demo)
         };
+        let insight = if !self.paused
+            && self.connected
+            && self.data["agents"]["captured"] == self.data["captured"]
+            && stamp(&self.data["due"]).is_some_and(|due| due > t)
+        {
+            rows(&self.data["agents"]["items"]).iter().find(|item| {
+                item["name"] == "technical"
+                    && item["note"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("盘中异动"))
+            })
+        } else {
+            None
+        };
         let r = &mut self.radar;
         r.index = ranked
             .iter()
@@ -206,6 +220,20 @@ impl App {
                 }
                 .into(),
             );
+        }
+        if let Some(x) = insight {
+            let answer = if x["last"]["ok"] == true && x["last"]["input"] == x["note"] {
+                format!(
+                    "AI 解读 · {} ms · {}",
+                    val(&x["last"]["ms"]),
+                    val(&x["last"]["answer"])
+                )
+            } else {
+                format!("技术分析 · {} · {}", val(&x["status"]), clean(&x["note"]))
+            };
+            for v in wrap(&answer, w.max(1)).into_iter().take(3) {
+                line(TEAL, v)
+            }
         }
         if r.engine.invalid {
             line(RED, " 提醒已暂停，请检查 alerts.toml".into())
