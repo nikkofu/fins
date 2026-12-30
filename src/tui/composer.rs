@@ -5,6 +5,9 @@ use unicode_segmentation::UnicodeSegmentation;
 const LIMIT: usize = 600;
 const COMMANDS: &[&str] = &[
     "/context",
+    "/compare ",
+    "/compare-flow ",
+    "/send",
     "/tools",
     "/quote",
     "/valuation",

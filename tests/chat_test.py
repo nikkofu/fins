@@ -31,6 +31,7 @@ class Chat(unittest.TestCase):
 test -z "$FUYAO_API_KEY" || exit 1
 case "$*" in
  *300188.SZ*crosscheck*|*crosscheck*300188.SZ*) case "$*" in *601398.SH*|*--session*) exit 1;; *) msg=CROSS_OK;; esac;;
+ *compared*000002.SZ*|*000002.SZ*compared*) case "$*" in *testnote*|*--session*|*REMEMBERED*) exit 1;; *) msg=COMPARE_OK;; esac;;
  *000002.SZ*) exit 1;;
  *--session*'"team":true'*) exit 1;;
  *'"team":true'*) msg=TEAM;;
@@ -117,6 +118,10 @@ print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"moc
                 see(b"/stock 000002.SZ\r","FINS  /  000002.SZ")
                 see(b"/stock 601398.SH\r","FINS  /  601398.SH")
                 see(b"/pin testnote\r","本股长期备注")
+                see(b"/compare 601398 000002\r","对比预览")
+                see(b"/cancel\r","已放弃多股对比")
+                see(b"601398 vs 000002\r","60 秒内输入")
+                see(b"/send\r","COMPARE_OK")
                 see(b"/save\r","本股对话已保存")
                 see(b"/clear\r","本股会话已清空")
                 see(b"/model\r","flash-free")

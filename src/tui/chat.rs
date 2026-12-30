@@ -1,4 +1,5 @@
 //! Manual, stock-scoped research. Model output never becomes a command.
+mod compare;
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -30,6 +31,7 @@ enum Event {
 }
 #[derive(Default)]
 struct Room {
+    preview: Option<compare::Preview>,
     edit: Option<watch::Edit>,
     pending: Option<String>,
     history: Vec<(String, String)>,
@@ -564,6 +566,13 @@ impl App {
             {
                 ch.scroll = 0;
                 let question = room.input.take().trim().to_owned();
+                if question != "/send" && question != "/cancel" && question != "/tools" {
+                    room.preview = None;
+                }
+                if question == "/cancel" && room.preview.take().is_some() {
+                    room.push("已放弃多股对比".into());
+                    return;
+                }
                 let demo = self.demo_time.is_some();
                 let local = demo || self.offline;
                 let mode = if demo {
@@ -636,15 +645,65 @@ impl App {
                     });
                     return;
                 }
+                if question == "/send" {
+                    let Some(preview) = room.preview.take() else {
+                        room.push("请先输入 /compare 和股票代码".into());
+                        return;
+                    };
+                    if local
+                        || preview.model != ch.model
+                        || preview.made.elapsed().as_secs() >= 60
+                        || !config()
+                            .is_ok_and(|c| preview.codes.iter().all(|s| c.symbols.contains(s)))
+                    {
+                        room.push("预览失效，请重新输入比较问题".into());
+                        return;
+                    }
+                    let Some(route) = ch.routes.get(ch.model).cloned() else {
+                        room.push("没有可用的 AI 模型".into());
+                        return;
+                    };
+                    let (tx, rx) = mpsc::channel();
+                    let flag = Arc::new(AtomicBool::new(false));
+                    let cancel = flag.clone();
+                    ch.stage = "正在对比自选股".into();
+                    ch.started = Some(Instant::now());
+                    ch.job = Some((sym, rx, flag));
+                    thread::spawn(move || compare::ask(route, preview, cancel, tx));
+                    return;
+                }
                 let explicit = question.strip_prefix("/stock ");
-                let codes = if !question.starts_with('/') || verb == "/team" {
+                let multi = matches!(verb, "/compare" | "/compare-flow");
+                let codes = if !question.starts_with('/') || verb == "/team" || multi {
                     watch::mentions(&question)
                 } else {
                     vec![]
                 };
-                if codes.len() > 1 {
-                    room.push("检测到多只股票，请用 /stock 代码 逐只研究。未发送。".into());
-                    room.input.insert(&question);
+                if codes.len() > 1 || multi {
+                    if local {
+                        room.push("离线和演示模式请用 p 查看自选对比".into());
+                        return;
+                    }
+                    match compare::prepare(
+                        &self.data,
+                        codes,
+                        &question,
+                        ch.model,
+                        now(),
+                        self.paused,
+                        &self.radar.engine,
+                    ) {
+                        Ok((preview, lines)) => {
+                            room.preview = Some(preview);
+                            for line in lines {
+                                room.push(line)
+                            }
+                        }
+                        Err(why) => {
+                            room.push(why.into());
+                            room.input.insert(&question);
+                        }
+                    }
                     return;
                 }
                 let target = if let Some(raw) = explicit {
@@ -826,7 +885,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {
