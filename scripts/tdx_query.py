@@ -85,6 +85,49 @@ def flow_shares(data):
             for level,b,s in zip(levels,*sides,strict=True)]
 
 
+def dated_flows(records, history, now):
+    """Reconcile the documented exday amounts (万元) against unadjusted daily bars."""
+    from decimal import Decimal, InvalidOperation
+    history = history.get("Value", history)
+    bars_by_date = {}
+    for date, low, high, volume, amount in zip(*(history[k] for k in ("Date", "Low", "High", "Volume", "Amount")), strict=True):
+        if str(date) in bars_by_date:
+            raise ValueError()
+        bars_by_date[str(date)] = (low, high, volume, amount)
+    seen = set()
+    checked = []
+    for item in records:
+        day = str(item["Date"])
+        if day in seen or not re.fullmatch("[0-9]{8}",day):
+            raise ValueError()
+        seen.add(day)
+        date = dt.datetime.strptime(day, "%Y%m%d").date()
+        if date > now.date() or (date == now.date() and now.time() < dt.time(15,1)):
+            continue
+        try:
+            low, high, vol, turnover = [Decimal(str(n)) for n in bars_by_date[day]]
+            if not all(x.is_finite() and x>0 for x in (low,high,vol,turnover)):
+                continue
+            if not low*vol-100 <= turnover*10000 <= high*vol+100:
+                continue
+            matrix = item["Amo"]
+            if len(matrix)!=4 or any(len(row)!=4 for row in matrix):
+                continue
+            # Columns 2 and 3 are active subsets, not additional transactions.
+            levels = [[Decimal(str(v)) for v in row[:2]] for row in matrix]
+            if not all(x.is_finite() and 0<=x<10**10 for row in levels for x in row):
+                continue
+            buy, sell = map(sum,zip(*levels))
+            tolerance = max(Decimal("0.04"),turnover/1000)
+            if min(buy,sell)<=0 or max(abs(buy-sell),abs(buy-turnover),abs(sell-turnover))>tolerance:
+                continue
+            amounts = [[float(a),float(b),float(a-b)] for a,b in levels]
+            checked.append(dict(day=day,levels=amounts,large_net=float(sum(a-b for a,b in levels[:2]))))
+        except (KeyError,ValueError,TypeError,InvalidOperation):
+            continue
+    return sorted(checked,key=lambda item:item["day"],reverse=True)
+
+
 def query(kind, code, day):
     sys.path.insert(0, os.getcwd())
     from tdxaidata import tqs
@@ -94,6 +137,10 @@ def query(kind, code, day):
         data = tqs._clean(tqs._tdx().get_his_dats(code, "", "", "1d" if daily else "1m",
                                                   "none", 300 if daily else 240))
         return bars(data, day, daily)
+    if kind == "dated":
+        records = tqs.get_exday_data(code, 21)
+        history = tqs._clean(tqs._tdx().get_his_dats(code, "", "", "1d", "none", 21))
+        return dated_flows(records,history,dt.datetime.now(SH))[:20]
     if kind == "ticks":
         return trades(tqs.get_tick_data(code,day,0,0))
     if kind == "flows":
@@ -105,7 +152,7 @@ def query(kind, code, day):
 
 
 def run(kind, code):
-    if kind not in ("day","minute","ticks","groups","flows") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
+    if kind not in ("day","minute","ticks","groups","flows","dated") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
         raise ValueError()
     if code not in tomllib.loads(Path('fins.toml').read_text())["symbols"]:
         raise ValueError()

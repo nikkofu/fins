@@ -1,9 +1,10 @@
 """Provider-free checks of intraday fields, gaps and auction filtering."""
+import datetime as dt
 import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from tdx_query import bars, trades, flow_shares
+from tdx_query import bars, trades, flow_shares, dated_flows, SH
 
 
 class Query(unittest.TestCase):
@@ -37,3 +38,16 @@ class Query(unittest.TestCase):
         for invalid in [{"大买入":[50]}, {"中卖出":[-1]}, {"Time":["1201"]}, {"小卖出":[]}]:
             with self.assertRaises(ValueError):
                 flow_shares({**d,**invalid})
+
+    def test_dated_amounts_require_matching_completed_day(self):
+        t=dt.datetime(2026,12,30,16,tzinfo=SH)
+        history=dict(Date=["20261230"],Low=[9],High=[11],Volume=[100000],Amount=[100])
+        row=dict(Date="20261230",Amo=[[30,10,3,1],[20,30,1,2],[10,20,1,2],[40,40,1,1]])
+        self.assertEqual(dated_flows([row],history,t)[0]["large_net"],10)
+        self.assertFalse(dated_flows([row],history,t.replace(hour=14)))
+        for bad in [dict(Amount=[1000000]),dict(Date=["20261229"]),dict(Volume=[100])]:
+            self.assertFalse(dated_flows([row],{**history,**bad},t))
+        for matrix in [row["Amo"][:3],[[1,2,3,4]]*4,[[0,0,0,0]]*4]:
+            self.assertFalse(dated_flows([dict(row,Amo=matrix)],history,t))
+        with self.assertRaises(ValueError):
+            dated_flows([row,row],history,t)

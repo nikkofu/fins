@@ -32,7 +32,7 @@ pub(super) struct Detail {
     day: String,
     kind: usize,
     scroll: usize,
-    cache: [Option<(Reply, Instant)>; 4],
+    cache: [Option<(Reply, Instant)>; 5],
     pending: Option<(usize, mpsc::Receiver<Reply>)>,
 }
 impl Detail {
@@ -72,7 +72,7 @@ impl Detail {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some((self.kind, rx));
         let code = self.symbol.clone();
-        let kind = ["ticks", "day", "groups", "flows"][self.kind];
+        let kind = ["ticks", "day", "groups", "flows", "dated"][self.kind];
         thread::spawn(move || {
             let _ = tx.send(query(&code, kind));
         });
@@ -83,9 +83,11 @@ impl Detail {
             format!(
                 " 通达信  /  {}   {}   {}",
                 self.symbol,
-                ["分笔成交", "历史日线", "所属板块", "资金分布"][self.kind],
+                ["分笔成交", "历史日线", "所属板块", "资金分布", "日资金"][self.kind],
                 if self.kind == 3 {
                     "日期未确认"
+                } else if self.kind == 4 {
+                    "单位 · 万元"
                 } else {
                     &self.day
                 }
@@ -95,6 +97,7 @@ impl Detail {
             0 => " 时间          价格       成交量(手) · 最近 200 条",
             1 => " 日期          开      高      低      收       成交量(股) · 不复权",
             2 => " 分类        板块名称",
+            4 => " 日期 / 档位     买入(万)      卖出(万)      净额(万)",
             _ => " 档位       买入占比    卖出占比    差值(百分点)",
         };
         out.push(vec![(DIM, title.into())]);
@@ -109,6 +112,28 @@ impl Detail {
                     } else {
                         n
                     }];
+                    if self.kind == 4 {
+                        let summary = format!(
+                            " {}   特大单和大单合计净额 {:+.2} 万元",
+                            clean(&x["day"]),
+                            x["large_net"].as_f64().unwrap_or_default()
+                        );
+                        entries.extend(wrap(&summary, w.max(1)));
+                        for (label, r) in ["特大单", "大单  ", "中单  ", "小单  "]
+                            .iter()
+                            .zip(rows(&x["levels"]))
+                        {
+                            let s = format!(
+                                "  {label}     {:>11}   {:>11}   {:>11}",
+                                val(&r[0]),
+                                val(&r[1]),
+                                val(&r[2])
+                            );
+                            entries.extend(wrap(&s, w.max(1)));
+                        }
+                        entries.push(String::new());
+                        continue;
+                    }
                     let line = match self.kind {
                         0 => format!(" {}  {:>9}   {:>12}", clean(&x[0]), val(&x[1]), val(&x[2])),
                         1 => format!(
@@ -160,7 +185,7 @@ impl Detail {
         out.resize(h.saturating_sub(1), vec![]);
         out.push(vec![(
             TEAL,
-            " Tab 切换分笔 / 日线 / 板块 / 资金   ↑↓ 翻阅   T 或 Esc 返回".into(),
+            " Tab 切换分笔 / 日线 / 板块 / 占比 / 日资金   ↑↓ 翻阅   T 或 Esc 返回".into(),
         )]);
         out
     }
@@ -204,11 +229,11 @@ impl App {
             Key::Tab | Key::Right | Key::Left | Key::BackTab => {
                 v.kind = (v.kind
                     + if matches!(key, Key::Left | Key::BackTab) {
-                        3
+                        4
                     } else {
                         1
                     })
-                    % 4;
+                    % 5;
                 v.scroll = 0
             }
             Key::Up | Key::Char('k') => v.scroll = v.scroll.saturating_sub(1),
@@ -245,6 +270,9 @@ mod tests {
         assert_eq!(app.tdx.kind, 2);
         assert!(app.tdx_key(Key::Tab));
         assert_eq!(app.tdx.kind, 3);
+        assert!(app.tdx_key(Key::Tab));
+        assert_eq!(app.tdx.kind, 4);
+        assert!(app.tdx_key(Key::Left));
         assert!(app.tdx_key(Key::Left));
         assert_eq!(app.tdx.kind, 2);
         assert!(app.tdx_key(Key::Esc));
