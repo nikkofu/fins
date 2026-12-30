@@ -15,6 +15,7 @@ mod market_api;
 use market_api::{api_key, collect, fetch};
 mod paper;
 mod provider;
+mod pulse;
 mod records;
 mod replay;
 mod screen;

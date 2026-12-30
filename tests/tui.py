@@ -166,6 +166,8 @@ with tempfile.TemporaryDirectory() as tmp:
                           env={"PATH":"/usr/bin:/bin","TERM":"xterm-256color"},start_new_session=True)
     try:
         check(None,("演示 · 合成数据","AI 研究进度","分析中 0","快讯与热度","90.0%","市场风险  ·"))
+        check(b"p",("自选对比","今日异动","强于自选均值"))
+        check(b"p","快讯与热度")
         check(b"n","演示或离线只读")
         check(b"/SIM.C\r","1 / 3")
         check(b"\r","日 K   SIM.C")

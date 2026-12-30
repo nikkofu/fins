@@ -392,7 +392,12 @@ impl Inspection {
                 if app.paused { " · 暂停" } else { "" }
             ),
         )];
-        let back = "m 指标   g 问 AI   i 来源   Enter / Esc 返回   q 退出";
+        if !app.paused
+            && let Some(a) = app.radar.engine.latest(Some(symbol), app.reference_time())
+        {
+            out[0] = simple(GOLD, format!(" 异动  {}", a.line()));
+        }
+        let back = "p 对比  m 指标   g 问 AI   i 来源   Enter / Esc 返回   q 退出";
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "日 K 窗口至少 36 × 14"));
             return finish(out, h, back);
@@ -547,7 +552,7 @@ impl Inspection {
             out,
             h,
             if w >= 86 {
-                "a 均线 e EMA b 布林 v 副图 c 清空 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
+                "a 均线 e EMA b 布林 v 副图 p 对比 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
             } else {
                 "a/e/b 叠加 v 副图 c 清空 Esc 返回"
             },

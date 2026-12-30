@@ -174,6 +174,14 @@ impl App {
                 "↓"
             };
             page.head.truncate(1);
+            if self.radar.engine.invalid {
+                page.head
+                    .push((RED, "提醒已暂停，请检查 alerts.toml".into()))
+            } else if !self.paused
+                && let Some(a) = self.radar.engine.latest(None, self.reference_time())
+            {
+                page.head.push((GOLD, format!("异动  {}", a.line())));
+            }
             if h >= 18
                 && let Some(leaders) = self.watch_leaders()
             {
@@ -187,7 +195,7 @@ impl App {
             page.head.push((
                 TEAL,
                 format!(
-                    " n 加自选  s {}{dir}  S 反向{action}",
+                    " p 自选对比  n 加自选  s {}{dir}  S 反向{action}",
                     watch::SORT[self.sort_key]
                 ),
             ));
@@ -389,6 +397,8 @@ impl App {
         let w = usize::from(size.0.saturating_sub(2)).max(1);
         let mut frame: Vec<Line> = if self.conversation.open() {
             self.conversation.frame(w, usize::from(size.1))
+        } else if self.radar.open {
+            self.radar_frame(w, usize::from(size.1))
         } else if self.sources.is_some() && !self.help {
             self.source_frame(w, usize::from(size.1))
         } else if let Some(chart) = self.chart.as_ref().filter(|_| !self.help) {

@@ -31,3 +31,4 @@ __pycache__/
 /agents.flash.toml
 /chat.toml
 /.fins-watch-*.tmp
+/alerts.toml

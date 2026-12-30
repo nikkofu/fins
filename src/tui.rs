@@ -23,6 +23,7 @@ pub(crate) use history::active_window;
 mod layout;
 mod overview;
 mod pages;
+mod radar;
 mod showcase;
 mod sources;
 mod validation;
@@ -306,6 +307,7 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    radar: radar::Radar,
     bridge: bridge::Bridge,
     quick_add: watch::QuickAdd,
     sort_key: usize,
@@ -344,6 +346,9 @@ impl App {
         if self.demo_time.is_some() {
             self.reload_day();
             return;
+        }
+        if !self.offline {
+            self.radar.engine.configure();
         }
         self.bridge.restore(&mut self.data);
         let live = if self.offline {
@@ -552,6 +557,9 @@ pub fn launch(mode: &str) -> Result<()> {
         if !app.offline && app.demo_time.is_none() {
             app.bridge.poll(&mut app.data, app.paused || app.tab != 0);
         }
+        if app.connected && !app.paused && app.demo_time.is_none() && !app.offline {
+            app.radar.engine.scan(&app.data, now());
+        }
         app.conversation.poll();
         app.draw()?;
         if !event::poll(
@@ -623,6 +631,9 @@ pub fn launch(mode: &str) -> Result<()> {
             app.index = 0;
             app.focused_symbol = None;
             app.scroll = 0;
+            continue;
+        }
+        if app.radar_key(k.code) {
             continue;
         }
         if !app.help
