@@ -127,6 +127,7 @@ impl App {
                 "策略页 f 查看策略确定后的实际表现，r 重读，Esc 返回".into(),
                 "策略页按 b 看最近收盘简报，档案页按 b 看所选计划日".into(),
                 "模拟页 Enter 切换持仓和已记账明细，只读".into(),
+                "行情页 d 切换买卖五档，挂单量单位为手。/ 支持股票名称和代码。".into(),
                 "p 自选对比和异动记录，↑↓ 选择，Enter 跳转，PgUp/Dn 查看历史提醒。".into(),
                 "行情列表 n 加自选，Enter 保存，Esc 放弃。g 请 AI 分析。@ 或 F2 唤起单股对话。行情与图表 a 均线 e EMA b 布林 v 副图 c 清空。Enter 查看日 K，+ / - 缩放，← → 逐日移动".into(),
                 "图内用 Home 看最早记录，End 跟随最新，Esc 返回".into(),
@@ -200,6 +201,10 @@ impl App {
                         let time = stamp(&q["asof"])
                             .map(|at| at.format("%m-%d %H:%M:%S").to_string())
                             .unwrap_or_else(|| "—".into());
+                        if self.depth {
+                            p.detail.extend(watch::depth(q, &time, w));
+                            continue;
+                        }
                         if w < 48 {
                             p.detail.push(format!("{s}  报价 {time}"));
                             p.detail.push(format!(
@@ -225,11 +230,45 @@ impl App {
                                 val(&q["prev_price"])
                             ));
                         }
+                        if let Some(note) = q["check"].as_str().filter(|_| q["conflict"] != true) {
+                            p.detail.push(note.to_owned());
+                        }
                         if let Some(source) = q["fast_source"].as_str() {
+                            if q["name"].is_string() {
+                                p.detail.push(format!(
+                                    "{}   成交额 {}   换手 {}",
+                                    clean(&q["name"]),
+                                    watch::amount(&q["turnover"]),
+                                    watch::percent(&q["turnover_pct"])
+                                ));
+                                p.detail.push(format!(
+                                    "量比 {}   振幅 {}   d 买卖五档",
+                                    val(&q["volume_ratio"]),
+                                    watch::percent(&q["amplitude_pct"])
+                                ));
+                            }
                             p.detail
                                 .push(format!("行情来源 · {source} · 仅用于盘中观察"));
                         }
                         p.detail.extend(self.market_evidence(q, w));
+                        if q["name"].is_string() {
+                            p.detail.push(format!(
+                                "涨停 {}   跌停 {}",
+                                val(&q["limit_up"]),
+                                val(&q["limit_down"])
+                            ));
+                            p.detail.push(format!(
+                                "总市值 {} 亿   流通市值 {} 亿",
+                                val(&q["total_cap_yi"]),
+                                val(&q["float_cap_yi"])
+                            ));
+                            p.detail.push(format!(
+                                "滚动市盈率 {}   静态 {}   市净率 {}",
+                                val(&q["pe_ttm"]),
+                                val(&q["pe_static"]),
+                                val(&q["pb"])
+                            ));
+                        }
                         if !rows(&d["bars"][&s]).is_empty() {
                             p.detail.push(format!(
                                 "日线 {}  {}",

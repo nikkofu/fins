@@ -212,7 +212,10 @@ pub(crate) fn test_page(data: V, tab: usize) -> String {
 }
 // Keep the original response intact for local workspace matching and audit.
 fn display_quote<'a>(data: &V, row: &'a V) -> std::borrow::Cow<'a, V> {
-    if data["plan"]["quote_state"] == "awaiting_open" && row["bridge"].is_null() {
+    if data["plan"]["quote_state"] == "awaiting_open"
+        && row["bridge"].is_null()
+        && row["fast_source"].is_null()
+    {
         std::borrow::Cow::Owned(
             json!({"thscode":row["thscode"],"asof":row["asof"],"prev_price":row["prev_price"],"volume":row["volume"]}),
         )
@@ -312,6 +315,7 @@ struct App {
     fast: fast::Fast,
     bridge: bridge::Bridge,
     quick_add: watch::QuickAdd,
+    depth: bool,
     sort_key: usize,
     ascending: bool,
     focused_symbol: Option<String>,
@@ -444,6 +448,7 @@ impl App {
 }
 impl App {
     fn jump(&mut self, tab: usize) {
+        self.depth = false;
         self.tab = tab;
         if tab == 0 {
             self.bridge.dirty = true;
@@ -659,6 +664,17 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             app.index = 0;
             app.focused_symbol = None;
+            app.scroll = 0;
+            continue;
+        }
+        if app.tab == 0
+            && !app.help
+            && !app.radar.open
+            && app.chart.is_none()
+            && app.sources.is_none()
+            && (k.code == Key::Char('d') || app.depth && k.code == Key::Esc)
+        {
+            app.depth = !app.depth;
             app.scroll = 0;
             continue;
         }

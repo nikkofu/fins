@@ -194,7 +194,7 @@ impl App {
                 page.head.push((GOLD, leaders));
             }
             let action = if w >= 46 && self.demo_time.is_none() && !self.offline {
-                "   g 请 AI 分析"
+                "   g 问 AI   d 五档"
             } else {
                 ""
             };
@@ -205,13 +205,15 @@ impl App {
                     watch::SORT[self.sort_key]
                 ),
             ));
-            page.head
-                .push((DIM, format!("  {}", watch::table(&self.data, None, width))));
+            page.head.push((
+                DIM,
+                format!("  {}", watch::table(&self.data, None, width, self.sort_key)),
+            ));
             for (q, (_, label)) in rows(&self.data["quotes"]["item"])
                 .iter()
                 .zip(&mut page.list)
             {
-                *label = watch::table(&self.data, Some(q), width);
+                *label = watch::table(&self.data, Some(q), width, self.sort_key);
             }
         }
         let total = page.list.len();
@@ -222,7 +224,11 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, (_, v))| {
-                    let row_match = v.to_lowercase().contains(&query);
+                    let row_match = v.to_lowercase().contains(&query)
+                        || (self.tab == 0
+                            && clean(&self.data["quotes"]["item"][i]["name"])
+                                .to_lowercase()
+                                .contains(&query));
                     let model_match = self.tab == 1
                         && clean(&self.week.as_ref().unwrap_or(&self.usage)["groups"][i]["model"])
                             .to_lowercase()
@@ -318,8 +324,10 @@ impl App {
                         .cloned()
                         .unwrap_or_default()
                 };
-                let ink = if offset == 0 {
+                let ink = if offset == 0 || self.depth && value.starts_with('卖') {
                     TEAL
+                } else if self.depth && value.starts_with('买') {
+                    RED
                 } else if self.tab == 0
                     && (value.starts_with("市场风险  ·") || value.starts_with("区间  低"))
                 {
@@ -473,6 +481,31 @@ mod tests {
                 .flatten()
                 .any(|(_, s)| s.contains("没有匹配项"))
         );
+    }
+    #[test]
+    fn name_filter_and_depth_follow_the_same_stock() {
+        let mut app = App {
+            query: "平安".into(),
+            depth: true,
+            window: 30,
+            data: json!({"quotes":{"item":[{"thscode":"600000.SH","name":"浦发银行"},{"thscode":"000001.SZ","name":"平安银行","bids":[[12.1,20]],"asks":[[12.2,30]]}]}}),
+            ..Default::default()
+        };
+        for width in [40, 80, 152] {
+            let text = app
+                .frame(width, 36)
+                .into_iter()
+                .flatten()
+                .map(|(_, s)| s)
+                .collect::<String>();
+            assert!(
+                text.contains("平安银行")
+                    && text.contains("买1")
+                    && text.contains("12.20")
+                    && !text.contains("浦发银行")
+            );
+            assert_eq!(app.focused_symbol.as_deref(), Some("000001.SZ"));
+        }
     }
     #[test]
     fn sorted_focus_follows_symbol() {

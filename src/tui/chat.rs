@@ -317,6 +317,20 @@ fn context(d: &V, sym: &str, mode: &str) -> V {
         "prev_price",
         "price_change_ratio_pct",
         "turnover",
+        "turnover_pct",
+        "amplitude_pct",
+        "volume_ratio",
+        "limit_up",
+        "limit_down",
+        "float_cap_yi",
+        "total_cap_yi",
+        "pe_ttm",
+        "pe_static",
+        "pb",
+        "bids",
+        "asks",
+        "fast_source",
+        "check",
         "volume",
     ] {
         quote[key] = q[key].clone();
@@ -686,8 +700,9 @@ impl App {
                     .iter()
                     .find(|q| q["thscode"] == sym);
                 let supplemental = current.is_some_and(|q| q["bridge"].is_string());
-                let has_quote =
-                    current.is_some_and(|q| !supplemental || q["last_price"].is_number());
+                let has_quote = current.is_some_and(|q| {
+                    q["conflict"] != true && (!supplemental || q["last_price"].is_number())
+                });
                 let mut ctx = context(
                     &self.data,
                     &sym,

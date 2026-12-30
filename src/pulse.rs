@@ -78,7 +78,9 @@ impl Tick {
             h,
             l,
             v,
-            source: if q["fast_source"] == "腾讯" {
+            source: if q["fast_source"] == "东财" {
+                4
+            } else if q["fast_source"] == "腾讯" {
                 3
             } else if q["push"] == true {
                 2

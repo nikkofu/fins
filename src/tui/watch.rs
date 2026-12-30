@@ -102,7 +102,21 @@ impl Edit {
     }
 }
 
-pub(super) const SORT: [&str; 7] = ["原序", "涨跌幅", "最新", "成交量", "最高", "最低", "代码"];
+pub(super) const SORT: [&str; 13] = [
+    "原序",
+    "涨跌幅",
+    "最新",
+    "成交量",
+    "最高",
+    "最低",
+    "代码",
+    "成交额",
+    "换手率",
+    "量比",
+    "振幅",
+    "总市值",
+    "流通市值",
+];
 fn metric(q: &V, key: usize) -> Option<f64> {
     q[[
         "",
@@ -111,6 +125,13 @@ fn metric(q: &V, key: usize) -> Option<f64> {
         "volume",
         "high_price",
         "low_price",
+        "",
+        "turnover",
+        "turnover_pct",
+        "volume_ratio",
+        "amplitude_pct",
+        "total_cap_yi",
+        "float_cap_yi",
     ][key]]
         .as_f64()
 }
@@ -154,7 +175,23 @@ fn spark(bars: &[V]) -> String {
         })
         .collect()
 }
-pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
+pub(super) fn amount(v: &V) -> String {
+    v.as_f64()
+        .map(|n| {
+            if n >= 1e8 {
+                format!("{:.2}亿", n / 1e8)
+            } else {
+                format!("{:.1}万", n / 1e4)
+            }
+        })
+        .unwrap_or_else(|| "—".into())
+}
+pub(super) fn percent(v: &V) -> String {
+    v.as_f64()
+        .map(|n| format!("{n:.2}%"))
+        .unwrap_or_else(|| "—".into())
+}
+pub(super) fn table(d: &V, q: Option<&V>, width: usize, sort: usize) -> String {
     let quote = q.map(|v| display_quote(d, v));
     let r = quote.as_deref().unwrap_or(&V::Null);
     let code = clean(&r["thscode"]);
@@ -173,7 +210,7 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
             )
         })
         .unwrap_or("—".into());
-    let fields = [
+    let mut fields = vec![
         ("代码", code.clone(), 9),
         (
             "最新",
@@ -196,6 +233,53 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
         ("今开", val(&r["open_price"]), 9),
         ("昨收", val(&r["prev_price"]), 9),
     ];
+    let metrics = [
+        ("成交额", amount(&r["turnover"]), 10),
+        ("换手率", percent(&r["turnover_pct"]), 8),
+        ("量比", val(&r["volume_ratio"]), 6),
+        ("振幅", percent(&r["amplitude_pct"]), 8),
+        ("总市值(亿)", val(&r["total_cap_yi"]), 10),
+        ("流通市值(亿)", val(&r["float_cap_yi"]), 12),
+    ];
+    if width >= 46
+        && rows(&d["quotes"]["item"])
+            .iter()
+            .any(|v| v["name"].is_string())
+    {
+        fields.insert(
+            1,
+            (
+                "名称",
+                wrap(&clean(&r["name"]), 10)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default(),
+                10,
+            ),
+        );
+        // Keep the existing sparkline visible alongside the most-used liquidity columns.
+        let trend = fields.remove(5);
+        fields.splice(4..4, metrics);
+        fields.insert(6, trend);
+    } else if sort >= 7 {
+        fields.extend(metrics);
+    }
+    if sort >= 3
+        && sort != 6
+        && let Some(index) = fields
+            .iter()
+            .position(|(name, _, _)| name.starts_with(SORT[sort]))
+    {
+        let field = fields.remove(index);
+        let at = if fields[1].0 == "名称" && width >= 58 {
+            4
+        } else if fields[1].0 != "名称" && width >= 46 {
+            3
+        } else {
+            1
+        };
+        fields.insert(at, field);
+    }
     let mut line = String::new();
     for (title, value, n) in fields {
         let s = if q.is_some() { value.as_str() } else { title };
@@ -210,6 +294,55 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
     line
 }
 
+pub(super) fn depth(q: &V, time: &str, w: usize) -> Vec<String> {
+    let mut out = vec![
+        format!("{}  {}  买卖五档", clean(&q["thscode"]), clean(&q["name"])),
+        format!("报价 {time}   {}", clean(&q["fast_source"])),
+    ];
+    if let Some(note) = q["check"].as_str() {
+        out.push(note.to_owned())
+    }
+    if rows(&q["asks"]).is_empty() && rows(&q["bids"]).is_empty() {
+        out.push("暂无有效挂单，盘中可用 tui --fast 查看".into());
+        out.push("按 d 返回个股详情".into());
+        return out;
+    }
+    let max = ["asks", "bids"]
+        .iter()
+        .flat_map(|k| rows(&q[*k]))
+        .filter_map(|v| v[1].as_u64())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let width = w.saturating_sub(27).min(22);
+    out.push("档位       价格    挂单(手)".into());
+    for i in 0..10 {
+        if i == 5 {
+            out.push(format!(
+                "── 最新 {}   昨收 {}",
+                val(&q["last_price"]),
+                val(&q["prev_price"])
+            ))
+        }
+        let (side, label, n) = if i < 5 {
+            ("asks", "卖", 4 - i)
+        } else {
+            ("bids", "买", i - 5)
+        };
+        let level = &q[side][n];
+        let lots = level[1].as_u64().unwrap_or_default();
+        let bars = (lots as f64 / max as f64 * width as f64).ceil() as usize;
+        out.push(format!(
+            "{label}{}  {:>9}  {:>10} {}",
+            n + 1,
+            val(&level[0]),
+            val(&level[1]),
+            "━".repeat(bars)
+        ));
+    }
+    out.push("挂单可撤销，不代表已成交。d 返回".into());
+    out
+}
 #[derive(Default)]
 pub(super) struct QuickAdd {
     pub added: Option<String>,
@@ -346,6 +479,22 @@ mod tests {
             Edit::prepare(mv.updated, "/remove 300188").unwrap().symbols,
             toml::from_str::<List>(&text).unwrap().symbols.into_inner()
         );
+    }
+    #[test]
+    fn sorted_metric_visible_and_names_searchable() {
+        let d = json!({"quotes":{"item":[{"name":"测试银行","thscode":"600000.SH","volume_ratio":2.35}]}});
+        for width in [34, 46, 54, 58, 80, 100] {
+            for (sort, title_name) in SORT.iter().enumerate().skip(7) {
+                let title = table(&d, None, width, sort);
+                assert!(
+                    title.contains(*title_name) && title.width() <= width - 2,
+                    "{width} {title}"
+                );
+            }
+        }
+        let q = &d["quotes"]["item"][0];
+        assert!(table(&d, Some(q), 80, 9).contains("测试银行"));
+        assert!(depth(q, "10:00", 50).join("").contains("暂无有效挂单"));
     }
     #[test]
     fn codes_and_missing_prices() {
