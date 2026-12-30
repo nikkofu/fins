@@ -30,6 +30,7 @@ class Chat(unittest.TestCase):
             mock.write_text("""#!/bin/sh
 test -z "$FUYAO_API_KEY" || exit 1
 case "$*" in
+ *300188.SZ*crosscheck*|*crosscheck*300188.SZ*) case "$*" in *601398.SH*|*--session*) exit 1;; *) msg=CROSS_OK;; esac;;
  *000002.SZ*) exit 1;;
  *--session*'"team":true'*) exit 1;;
  *'"team":true'*) msg=TEAM;;
@@ -68,6 +69,24 @@ printf '{"type":"text","part":{"sessionID":"ses_Test123456789","text":"%s"}}\\n'
                 see(b"\x15","问问 601398.SH")
                 see(b"/too\t\r","工具详情已展开")
                 see(b"/role\r","投资研究")
+                see(b"/watch\r","自选池")
+                original=(root/"fins.toml").read_text()
+                see(b"crosscheck 300188\r","/add 300188.SZ")
+                see(b"/add 300188\r","待保存")
+                self.assertEqual((root/"fins.toml").read_text(),original)
+                see(b"/apply\r","已保存自选")
+                self.assertIn("300188.SZ",(root/"fins.toml").read_text())
+                see(b"/stock 300188\r","FINS  /  300188.SZ")
+                see(b"\x1b[A","crosscheck 300188")
+                see(b"\r","缺少本股快照")
+                (root/"scripts").mkdir()
+                (root/"scripts/stock_mcp.py").write_text("""import sys
+assert sys.argv[1:]==['quote','300188.SZ']
+print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"mock","values":{"last_price":7}}')
+""")
+                see(b"/quote\r","本机核验 mock")
+                see(b"\x1b[A\r","CROSS_OK")
+                see(b"/stock 601398\r","FINS  /  601398.SH")
                 see(b"first\r","Ctrl+C 取消")
                 see(None,"RESEARCH_OK")
                 see(b"/tools\r","工具详情已折叠")

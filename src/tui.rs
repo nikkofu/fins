@@ -25,6 +25,7 @@ mod pages;
 mod showcase;
 mod sources;
 mod validation;
+mod watch;
 mod week;
 const TABS: [&str; 9] = [
     "行情", "用量", "任务", "快讯", "资金", "策略", "运行", "档案", "模拟",
@@ -304,6 +305,8 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    sort_key: usize,
+    ascending: bool,
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
     conversation: chat::Chat,
@@ -588,6 +591,7 @@ pub fn launch(mode: &str) -> Result<()> {
                 _ => continue,
             }
             app.index = 0;
+            app.focused_symbol = None;
             app.scroll = 0;
             continue;
         }
@@ -642,6 +646,17 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.scroll = 0
             }
             Key::Char('q') => break,
+            Key::Char('s' | 'S') if app.tab == 0 && !app.help => {
+                if k.code == Key::Char('s') {
+                    app.sort_key = (app.sort_key + 1) % watch::SORT.len();
+                } else {
+                    app.ascending = !app.ascending;
+                    if app.sort_key == 0 {
+                        app.sort_key = 1;
+                    }
+                }
+                app.scroll = 0;
+            }
             Key::Char('+' | '=') if app.tab == 0 => {
                 app.window = match app.window {
                     90 => 60,
@@ -679,18 +694,30 @@ pub fn launch(mode: &str) -> Result<()> {
             }
             Key::Down | Key::Char('j') => {
                 app.index += 1;
+                if app.tab == 0 {
+                    app.focused_symbol = None;
+                }
                 app.scroll = 0
             }
             Key::Up | Key::Char('k') => {
                 app.index = app.index.saturating_sub(1);
+                if app.tab == 0 {
+                    app.focused_symbol = None;
+                }
                 app.scroll = 0
             }
             Key::Home => {
+                if app.tab == 0 {
+                    app.focused_symbol = None;
+                }
                 app.index = 0;
                 app.scroll = 0
             }
             Key::End => {
                 app.index = usize::MAX;
+                if app.tab == 0 {
+                    app.focused_symbol = None;
+                }
                 app.scroll = 0
             }
             Key::PageDown => app.scroll = app.scroll.saturating_add(3),

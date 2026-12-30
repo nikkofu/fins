@@ -15,6 +15,12 @@ const COMMANDS: &[&str] = &[
     "/role",
     "/session",
     "/stock ",
+    "/watch",
+    "/add ",
+    "/remove ",
+    "/move ",
+    "/apply",
+    "/cancel",
     "/save",
     "/resume",
     "/reset",
@@ -115,6 +121,9 @@ impl Editor {
         self.text.insert_str(self.pos, &filtered);
         self.pos += filtered.len();
         self.edited();
+    }
+    pub fn empty(&self) -> bool {
+        self.text.is_empty()
     }
     pub fn take(&mut self) -> String {
         std::mem::take(self).text

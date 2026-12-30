@@ -30,6 +30,8 @@ enum Event {
 }
 #[derive(Default)]
 struct Room {
+    edit: Option<watch::Edit>,
+    pending: Option<String>,
     history: Vec<(String, String)>,
     memory: String,
     selection: Option<String>,
@@ -233,8 +235,16 @@ impl Chat {
             } else {
                 TEAL
             };
+            if h >= 17 && (s.starts_with("你  ") || s.starts_with("回答  ") || s.starts_with("╭─"))
+            {
+                lines.push(vec![]);
+            }
             for paragraph in s.lines() {
-                lines.extend(wrap(paragraph, w).into_iter().map(|x| vec![(color, x)]));
+                lines.extend(
+                    wrap(paragraph, w.saturating_sub(4).max(1))
+                        .into_iter()
+                        .map(|x| vec![(color, format!("  {x}"))]),
+                );
             }
         }
         self.caret = None;
@@ -245,6 +255,9 @@ impl Chat {
         let (input, x, y, hint) = room
             .input
             .draw(self.width, (h / 3).clamp(1, 8).min(h - 7), sym);
+        if h >= 17 {
+            out.push(vec![]);
+        }
         let available = h.saturating_sub(out.len() + 3 + input.len());
         self.scroll = self.scroll.min(lines.len().saturating_sub(available));
         let end = lines.len() - self.scroll;
@@ -487,7 +500,7 @@ impl App {
         let room = ch.rooms.entry(sym).or_default();
         if room.lines.is_empty() {
             room.push("单股研究  ·  F3 综合 / 投资 / 交易 / 量化    F4 切换模型".into());
-            room.push("输入问题，或 /context 查看将发送的资料。普通提问最多两次推理。".into());
+            room.push("/watch 管理自选 · /stock 代码切股 · /context 查看将发送的资料。普通提问最多两次推理。".into());
             room.push(
                 "/team 问题 · 四次推理。/quote 行情、/valuation 估值。结果会附在下轮提问。".into(),
             );
@@ -499,6 +512,9 @@ impl App {
         let room = ch.rooms.get_mut(&sym).unwrap();
         match key {
             Key::Esc => ch.active = None,
+            Key::Up if room.pending.is_some() && room.input.empty() => {
+                room.input.insert(&room.pending.take().unwrap());
+            }
             Key::PageUp => ch.scroll = ch.scroll.saturating_add(6),
             Key::PageDown => ch.scroll = ch.scroll.saturating_sub(6),
             Key::F(6) => {
@@ -536,24 +552,131 @@ impl App {
                     room.push("本股长期备注已替换，随 /save 保存".into());
                     return;
                 }
-                if let Some(code) = question.strip_prefix("/stock ") {
-                    let code = code.trim().to_ascii_uppercase();
-                    if (demo || valid_symbol(&code))
-                        && rows(&self.data["quotes"]["item"])
-                            .iter()
-                            .any(|q| q["thscode"] == code)
-                    {
-                        ch.active = Some(code.clone());
-                        ch.rooms
-                            .entry(code)
-                            .or_default()
-                            .push("已切换单股会话 · /help 查看命令".into());
-                    } else {
-                        room.push("请选择当前行情中的完整股票代码".into());
+                let verb = question.split_whitespace().next().unwrap_or("");
+                if matches!(
+                    verb,
+                    "/watch" | "/add" | "/remove" | "/move" | "/apply" | "/cancel"
+                ) {
+                    if verb == "/cancel" {
+                        room.edit = None;
+                        room.push("已取消待保存的自选修改".into());
+                        return;
                     }
+                    if verb == "/watch" {
+                        let pool = if local {
+                            rows(&self.data["quotes"]["item"])
+                                .iter()
+                                .map(|q| clean(&q["thscode"]))
+                                .collect()
+                        } else {
+                            config().map(|c| c.symbols).unwrap_or_default()
+                        };
+                        room.push(format!("自选池  {}\n/stock 代码切换 · /add 代码 · /remove 代码 · /move 代码 位置（从 1 开始）",pool.join("  ")));
+                        return;
+                    }
+                    if local {
+                        room.push("离线或演示模式不能修改配置".into());
+                        return;
+                    }
+                    if question == "/apply" {
+                        let result = match room.edit.take() {
+                            Some(edit) => {
+                                if edit.apply().is_ok() {
+                                    "已保存自选 · 后台下次启动生效 · 新股可先 /stock 再 /quote"
+                                } else {
+                                    "保存失败或配置已变动，请重新检查 /watch"
+                                }
+                            }
+                            _ => "没有待保存的修改",
+                        };
+                        room.push(result.into());
+                        return;
+                    }
+                    room.edit = fs::read_to_string("fins.toml")
+                        .ok()
+                        .and_then(|text| watch::Edit::prepare(text, &question).ok());
+                    room.push(if let Some(edit) = &room.edit {
+                        format!(
+                            "待保存  {}\n将改变采集与策略样本 · /apply 保存或 /cancel 放弃",
+                            edit.symbols.join("  ")
+                        )
+                    } else {
+                        "未更改 · 核对代码、重复项和位置，自选限 1–20 只".into()
+                    });
                     return;
                 }
-                let ctx = context(&self.data, &sym, mode);
+                let explicit = question.strip_prefix("/stock ");
+                let codes = if !question.starts_with('/') || verb == "/team" {
+                    watch::mentions(&question)
+                } else {
+                    vec![]
+                };
+                if codes.len() > 1 {
+                    room.push("检测到多只股票，请用 /stock 代码 逐只研究。未发送。".into());
+                    room.input.insert(&question);
+                    return;
+                }
+                let target = if let Some(raw) = explicit {
+                    if demo {
+                        Some(raw.trim().to_ascii_uppercase())
+                    } else {
+                        watch::symbol(raw)
+                    }
+                } else {
+                    codes.into_iter().next().filter(|c| *c != sym)
+                };
+                if let Some(code) = target {
+                    let present = rows(&self.data["quotes"]["item"])
+                        .iter()
+                        .any(|q| q["thscode"] == code);
+                    if !present && (local || !config().is_ok_and(|c| c.symbols.contains(&code))) {
+                        room.push(format!("{code} 暂无行情 · /add {code} 加入自选，/apply 确认。原问题未发送，可按 ↑ 找回。"));
+                        if explicit.is_none() {
+                            room.pending = Some(question);
+                        }
+                        return;
+                    }
+                    let pending = if explicit.is_some()
+                        && room
+                            .pending
+                            .as_ref()
+                            .is_some_and(|q| watch::mentions(q) == [code.as_str()])
+                    {
+                        room.pending.take()
+                    } else {
+                        None
+                    };
+                    ch.active = Some(code.clone());
+                    let next = ch.rooms.entry(code.clone()).or_default();
+                    next.push(format!("已切换单股会话 · {code} · /help 查看命令"));
+                    if pending.is_some() {
+                        next.pending = pending;
+                        next.push("已带入本股未发送的问题，空白输入时按 ↑ 恢复".into());
+                    }
+                    if !present {
+                        next.push("尚无本股快照，先用 /quote 取证再提问".into());
+                    }
+                    if explicit.is_some() {
+                        return;
+                    }
+                } else if explicit.is_some() {
+                    room.push("请使用六位代码或完整交易所代码".into());
+                    return;
+                }
+                let sym = ch.active.clone().unwrap();
+                let room = ch.rooms.get_mut(&sym).unwrap();
+                let has_quote = rows(&self.data["quotes"]["item"])
+                    .iter()
+                    .any(|q| q["thscode"] == sym);
+                let ctx = context(
+                    &self.data,
+                    &sym,
+                    if has_quote {
+                        mode
+                    } else {
+                        "本股无采集快照，仅核对本轮 MCP 时间与数据"
+                    },
+                );
                 match question.as_str() {
                     "" => return,
                     "/save" | "/resume" if !demo => {
@@ -658,7 +781,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/tools 展开工具 · /pin 备注 · /unpin · /stock 完整代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {
@@ -675,11 +798,13 @@ impl App {
                     room.push("离线或演示模式，仅支持本地证据查询".into());
                     return;
                 }
-                if !rows(&self.data["quotes"]["item"])
-                    .iter()
-                    .any(|q| q["thscode"] == sym)
+                if !has_quote
+                    && !(config().is_ok_and(|c| c.symbols.contains(&sym))
+                        && (matches!(question.as_str(), "/quote" | "/valuation")
+                            || room.extra["quote"]["symbol"] == sym))
                 {
-                    room.push("当前快照已不含该标的，暂停发送".into());
+                    room.pending = Some(question);
+                    room.push("缺少本股快照，先 /quote 查询，再按 ↑ 恢复问题".into());
                     return;
                 }
                 let (tx, rx) = mpsc::channel();

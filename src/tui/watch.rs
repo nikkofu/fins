@@ -1,0 +1,231 @@
+//! Local watchlist edits are staged until the user explicitly applies them.
+use super::*;
+use std::io::Write;
+
+pub(super) fn symbol(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_uppercase();
+    if valid_symbol(&s) {
+        return Some(s);
+    }
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let exchange = match s.as_bytes()[0] {
+        b'0' | b'3' => "SZ",
+        b'6' => "SH",
+        b'4' | b'8' => "BJ",
+        b'9' if s.starts_with("92") => "BJ",
+        _ => return None,
+    };
+    Some(format!("{s}.{exchange}"))
+}
+
+pub(super) fn mentions(question: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for word in question.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        let token = word.trim_matches('.');
+        if let Some(code) = symbol(token)
+            && !found.contains(&code)
+        {
+            found.push(code)
+        }
+    }
+    found
+}
+
+#[derive(serde::Deserialize)]
+struct List {
+    symbols: toml::Spanned<Vec<String>>,
+}
+pub(super) struct Edit {
+    original: String,
+    updated: String,
+    pub symbols: Vec<String>,
+}
+impl Edit {
+    pub fn prepare(text: String, cmd: &str) -> Result<Self> {
+        let parsed: List = toml::from_str(&text)?;
+        let range = parsed.symbols.span();
+        let mut symbols = parsed.symbols.into_inner();
+        let args = cmd.split_whitespace().collect::<Vec<_>>();
+        let code = symbol(args.get(1).ok_or("代码缺失")?).ok_or("代码无效")?;
+        let index = symbols.iter().position(|x| *x == code);
+        match args.as_slice() {
+            ["/add", _] if index.is_none() => symbols.push(code),
+            ["/remove", _] => {
+                symbols.remove(index.ok_or("不在自选")?);
+            }
+            ["/move", _, position] => {
+                let n = position.parse::<usize>()?;
+                if !(1..=symbols.len()).contains(&n) {
+                    return Err("位置越界".into());
+                }
+                symbols.remove(index.ok_or("不在自选")?);
+                symbols.insert(n - 1, code);
+            }
+            _ => return Err("重复或命令无效".into()),
+        }
+        let mut updated = text.clone();
+        updated.replace_range(range, &serde_json::to_string(&symbols)?);
+        let cfg = checked_config(toml::from_str(&updated)?)?;
+        if cfg.symbols != symbols {
+            return Err("配置校验失败".into());
+        }
+        Ok(Self {
+            original: text,
+            updated,
+            symbols,
+        })
+    }
+    pub fn apply(self) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::path::Path::new("fins.toml");
+        let tmp = format!(".fins-watch-{}.tmp", std::process::id());
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(self.updated.as_bytes())?;
+            file.sync_all()?;
+            if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != self.original {
+                return Err("配置已变化".into());
+            }
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+}
+
+pub(super) const SORT: [&str; 7] = ["原序", "涨跌幅", "最新", "成交量", "最高", "最低", "代码"];
+fn metric(q: &V, key: usize) -> Option<f64> {
+    q[[
+        "",
+        "price_change_ratio_pct",
+        "last_price",
+        "volume",
+        "high_price",
+        "low_price",
+    ][key]]
+        .as_f64()
+}
+pub(super) fn order(d: &V, ids: &mut [usize], key: usize, asc: bool) {
+    if key == 0 {
+        return;
+    }
+    let quotes = rows(&d["quotes"]["item"]);
+    ids.sort_by(|&a, &b| {
+        let x = display_quote(d, &quotes[a]);
+        let y = display_quote(d, &quotes[b]);
+        let cmp = if key == 6 {
+            x["thscode"].as_str().cmp(&y["thscode"].as_str())
+        } else {
+            match (metric(&x, key), metric(&y, key)) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                (a, b) => return b.is_some().cmp(&a.is_some()),
+            }
+        };
+        if asc { cmp } else { cmp.reverse() }
+    });
+}
+fn spark(bars: &[V]) -> String {
+    let values = bars[bars.len().saturating_sub(8)..]
+        .iter()
+        .map(|v| v[4].as_f64())
+        .collect::<Option<Vec<_>>>();
+    let Some(v) = values.filter(|v| v.len() > 1) else {
+        return "—".into();
+    };
+    let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    v.iter()
+        .map(|p| {
+            if lo == hi {
+                '─'
+            } else {
+                ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
+                    [(((p - lo) / (hi - lo) * 7.).round() as usize).min(7)]
+            }
+        })
+        .collect()
+}
+pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
+    let quote = q.map(|v| display_quote(d, v));
+    let r = quote.as_deref().unwrap_or(&V::Null);
+    let code = clean(&r["thscode"]);
+    let gain = r["price_change_ratio_pct"]
+        .as_f64()
+        .map(|g| {
+            format!(
+                "{}{g:+.2}%",
+                if g > 0. {
+                    "↑"
+                } else if g < 0. {
+                    "↓"
+                } else {
+                    "·"
+                }
+            )
+        })
+        .unwrap_or("—".into());
+    let fields = [
+        ("代码", code.clone(), 9),
+        ("最新", val(&r["last_price"]), 9),
+        ("涨跌幅", gain, 10),
+        ("成交量(股)", val(&r["volume"]), 12),
+        ("日K趋势", spark(rows(&d["bars"][&code])), 8),
+        ("最高", val(&r["high_price"]), 9),
+        ("最低", val(&r["low_price"]), 9),
+        ("今开", val(&r["open_price"]), 9),
+        ("昨收", val(&r["prev_price"]), 9),
+    ];
+    let mut line = String::new();
+    for (title, value, n) in fields {
+        let s = if q.is_some() { value.as_str() } else { title };
+        let gap = usize::from(!line.is_empty());
+        if line.width() + gap + n > width.saturating_sub(2) {
+            break;
+        }
+        let s = if s.width() > n { "—" } else { s };
+        line.push_str(&" ".repeat(gap + n - s.width()));
+        line.push_str(s);
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edits_preserve_other_settings() {
+        let text = format!(
+            "# before\n{}\n# after",
+            include_str!("../../fins.example.toml")
+        );
+        let add = Edit::prepare(text.clone(), "/add 300188").unwrap();
+        assert!(add.updated.starts_with("# before") && add.updated.ends_with("# after"));
+        assert!(Edit::prepare(add.updated.clone(), "/add 300188").is_err());
+        let mv = Edit::prepare(add.updated, "/move 300188 1").unwrap();
+        assert_eq!(mv.symbols[0], "300188.SZ");
+        assert_eq!(
+            Edit::prepare(mv.updated, "/remove 300188").unwrap().symbols,
+            toml::from_str::<List>(&text).unwrap().symbols.into_inner()
+        );
+    }
+    #[test]
+    fn codes_and_missing_prices() {
+        assert_eq!(mentions("分析300188，300188.sz。"), ["300188.SZ"]);
+        assert!(mentions("20261230 1234567 3.000001").is_empty());
+        let d = json!({"quotes":{"item":[{},{"last_price":10},{"last_price":2}]}});
+        let mut ids = [0, 1, 2];
+        order(&d, &mut ids, 2, true);
+        assert_eq!(ids, [2, 1, 0]);
+        order(&d, &mut ids, 2, false);
+        assert_eq!(ids, [1, 2, 0]);
+    }
+}

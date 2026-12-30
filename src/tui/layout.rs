@@ -13,7 +13,7 @@ impl App {
         let split =
             (!compact && w >= 108 && !self.help && self.tab != 6).then_some(match self.tab {
                 1 => 62,
-                0 => 54,
+                0 => w.saturating_sub(54).clamp(54, 100),
                 4 => 54,
                 2 => 39,
                 _ => w / 2,
@@ -128,25 +128,6 @@ impl App {
                         clean(&self.data["plan"]["phase"])
                     ),
                 ));
-                page.head
-                    .push((DIM, "代码          最新      涨跌幅".into()));
-                for (q, (_, label)) in rows(&self.data["quotes"]["item"])
-                    .iter()
-                    .zip(&mut page.list)
-                {
-                    let quote = display_quote(&self.data, q);
-                    let q = quote.as_ref();
-                    let change = q["price_change_ratio_pct"]
-                        .as_f64()
-                        .map(|n| format!("{n:+.2}%"))
-                        .unwrap_or("—".into());
-                    *label = format!(
-                        "{:<10} {:>9} {:>9}",
-                        clean(&q["thscode"]),
-                        val(&q["last_price"]),
-                        change
-                    );
-                }
             }
         } else {
             let mut tabs = Vec::new();
@@ -173,10 +154,36 @@ impl App {
             }
             frame.push(tabs);
         }
+        if self.tab == 0 && !self.help {
+            let width = split.unwrap_or(w);
+            let dir = if self.sort_key == 0 {
+                ""
+            } else if self.ascending {
+                "↑"
+            } else {
+                "↓"
+            };
+            page.head.truncate(1);
+            page.head.push((
+                TEAL,
+                format!(
+                    " s {}{dir}  S 反向  @ /watch 自选",
+                    watch::SORT[self.sort_key]
+                ),
+            ));
+            page.head
+                .push((DIM, format!("  {}", watch::table(&self.data, None, width))));
+            for (q, (_, label)) in rows(&self.data["quotes"]["item"])
+                .iter()
+                .zip(&mut page.list)
+            {
+                *label = watch::table(&self.data, Some(q), width);
+            }
+        }
         let total = page.list.len();
         if !self.help {
             let query = self.query.to_lowercase();
-            let matches: Vec<_> = page
+            let mut matches: Vec<_> = page
                 .list
                 .iter()
                 .enumerate()
@@ -191,6 +198,14 @@ impl App {
                 .collect();
             self.index = self.index.min(matches.len().saturating_sub(1));
             if self.tab == 0 {
+                watch::order(&self.data, &mut matches, self.sort_key, self.ascending);
+                if let Some(sym) = &self.focused_symbol
+                    && let Some(pos) = matches
+                        .iter()
+                        .position(|&idx| self.data["quotes"]["item"][idx]["thscode"] == *sym)
+                {
+                    self.index = pos;
+                }
                 self.focused_symbol = matches
                     .get(self.index)
                     .and_then(|&idx| self.data["quotes"]["item"][idx]["thscode"].as_str())
@@ -241,7 +256,9 @@ impl App {
             for offset in 0..space {
                 let i = first + offset;
                 let (color, label) = match page.list.get(i) {
-                    Some((_, v)) if self.index == i => (GOLD, format!("▸ {v}")),
+                    Some((c, v)) if self.index == i => {
+                        (if self.tab == 0 { *c } else { GOLD }, format!("▸ {v}"))
+                    }
                     Some((color, v)) => (*color, format!("  {v}")),
                     None => extras
                         .get(i - page.list.len())
@@ -284,7 +301,7 @@ impl App {
             for (i, (color, line)) in page.list.iter().enumerate().skip(first).take(window) {
                 let focus = i == self.index;
                 frame.push(vec![(
-                    if focus { GOLD } else { *color },
+                    if focus && self.tab != 0 { GOLD } else { *color },
                     format!("{} {line}", if focus { "▸" } else { " " }),
                 )])
             }
@@ -417,6 +434,26 @@ mod tests {
                 .flatten()
                 .any(|(_, s)| s.contains("没有匹配项"))
         );
+    }
+    #[test]
+    fn sorted_focus_follows_symbol() {
+        let t = showcase::time();
+        let mut app = App {
+            demo_time: Some(t),
+            window: 30,
+            ..Default::default()
+        };
+        app.install_demo(t).unwrap();
+        app.frame(120, 25);
+        let initial = app.focused_symbol.clone();
+        app.sort_key = 6;
+        let view = app.frame(120, 25);
+        assert_eq!(app.index, 2);
+        assert_eq!(initial, app.focused_symbol);
+        assert!(view.iter().flatten().any(|(_, s)| s.contains("日K趋势")));
+        app.query = "SIM.C".into();
+        app.frame(80, 24);
+        assert_eq!(app.focused_symbol.as_deref(), Some("SIM.C"));
     }
     #[test]
     fn display_width_handles_cjk() {
