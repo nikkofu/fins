@@ -320,6 +320,7 @@ struct App {
     ascending: bool,
     focused_symbol: Option<String>,
     chart: Option<chart::Inspection>,
+    minute: chart::minute::View,
     conversation: chat::Chat,
     indicators: bool,
     overlays: u8,
@@ -587,10 +588,21 @@ pub fn launch(mode: &str) -> Result<()> {
         {
             app.radar.engine.scan(&app.data, now());
         }
+        if let Some(c) = &app.chart
+            && !app.paused
+        {
+            app.minute.poll(
+                &c.symbol,
+                app.reference_time(),
+                app.demo_time.is_some(),
+                app.offline,
+            );
+        }
         app.conversation.poll();
         app.draw()?;
         if !event::poll(
             if app.conversation.busy()
+                || app.chart.is_some() && app.minute.busy() && !app.paused
                 || (app.bridge.busy() || app.fast.active()) && !app.paused && app.tab == 0
             {
                 Wait::from_millis(100)

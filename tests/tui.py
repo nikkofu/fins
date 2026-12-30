@@ -171,6 +171,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(b"n","演示或离线只读")
         check(b"/SIM.C\r","1 / 3")
         check(b"\r","日 K   SIM.C")
+        for label in ["分时","1 分钟 K","5 分钟 K","15 分钟 K","30 分钟 K","60 分钟 K","日 K"]:
+            check(b"]",label)
         check(b"aeb",("EMA12","EMA26","BOLL↑"))
         check(b"v",("MACD","DIF","DEA"))
         check(b"v","KDJ9")

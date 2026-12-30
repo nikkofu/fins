@@ -1,0 +1,494 @@
+//! Intraday inspection is read-only and never writes the daily strategy series.
+use super::*;
+use std::{collections::BTreeMap, sync::mpsc};
+const PERIODS: [usize; 7] = [0, 1, 5, 15, 30, 60, 240];
+#[derive(Clone, Copy)]
+struct Point {
+    end: usize,
+    bar: Candle,
+}
+type Reply = std::result::Result<Vec<Point>, &'static str>;
+fn clock(n: usize) -> String {
+    format!("{:02}:{:02}", n / 60, n % 60)
+}
+fn minute(t: Time) -> usize {
+    (t.hour() * 60 + t.minute()) as usize
+}
+fn session_start(n: usize) -> Option<usize> {
+    match n {
+        571..=690 => Some(570),
+        781..=900 => Some(780),
+        _ => None,
+    }
+}
+fn parse(symbol: &str, kind: usize, raw: &V, t: Time) -> Option<Vec<Point>> {
+    let mut v = Vec::new();
+    let mut last = 0;
+    let mut cumulative = 0.;
+    let key = fast::ticker(symbol)?;
+    let data = match kind {
+        0 => {
+            let body = &raw["data"][&key]["data"];
+            if body["date"] != date(t) {
+                return None;
+            }
+            &body["data"]
+        }
+        1 => {
+            if raw["data"]["code"] != symbol[..6] {
+                return None;
+            }
+            &raw["data"]["trends"]
+        }
+        _ => raw,
+    };
+    for x in data.as_array()? {
+        let (end, o, h, l, c, volume) = match kind {
+            0 => {
+                let mut words = x.as_str()?.split_whitespace();
+                let hm = chrono::NaiveTime::parse_from_str(words.next()?, "%H%M").ok()?;
+                let end = (hm.hour() * 60 + hm.minute()) as usize;
+                let price = words.next()?.parse::<f64>().ok()?;
+                let total = words.next()?.parse::<f64>().ok()? * 100.;
+                let vol = total - cumulative;
+                cumulative = total;
+                (end, price, price, price, price, vol)
+            }
+            1 => {
+                let mut fields = x.as_str()?.split(',');
+                let dt =
+                    chrono::NaiveDateTime::parse_from_str(fields.next()?, "%Y-%m-%d %H:%M").ok()?;
+                if dt.date() != t.date_naive() {
+                    continue;
+                }
+                let mut number = || fields.next()?.parse::<f64>().ok();
+                let o = number()?;
+                let c = number()?;
+                (
+                    (dt.hour() * 60 + dt.minute()) as usize,
+                    o,
+                    number()?,
+                    number()?,
+                    c,
+                    number()? * 100.,
+                )
+            }
+            _ => {
+                let dt =
+                    chrono::NaiveDateTime::parse_from_str(x["day"].as_str()?, "%Y-%m-%d %H:%M:%S")
+                        .ok()?;
+                if dt.date() != t.date_naive() {
+                    continue;
+                }
+                let n = |k: &str| x[k].as_str()?.parse::<f64>().ok();
+                (
+                    (dt.hour() * 60 + dt.minute()) as usize,
+                    n("open")?,
+                    n("high")?,
+                    n("low")?,
+                    n("close")?,
+                    n("volume")?,
+                )
+            }
+        };
+        if kind != 0 && matches!(end, 570 | 780) {
+            continue;
+        }
+        if !(kind == 0 && matches!(end, 570 | 780)) && session_start(end).is_none() {
+            return None;
+        }
+        if end <= last
+            || end > minute(t) + kind.max(1)
+            || !end.is_multiple_of(kind.max(1))
+            || ![o, h, l, c, volume].iter().all(|x| x.is_finite())
+            || l <= 0.
+            || volume < 0.
+            || h < o.max(c)
+            || l > o.min(c)
+        {
+            return None;
+        }
+        last = end;
+        v.push(Point {
+            end,
+            bar: Candle {
+                day: t.date_naive(),
+                open: o,
+                high: h,
+                low: l,
+                close: c,
+                volume,
+            },
+        });
+    }
+    (!v.is_empty() && v.len() <= 242).then_some(v)
+}
+fn aggregate(data: &[Point], base: usize, period: usize, t: Time) -> Vec<Point> {
+    if period == 0 {
+        return data.to_vec();
+    }
+    let mut result = Vec::new();
+    let mut group = None;
+    for x in data {
+        let Some(start) = session_start(x.end) else {
+            continue;
+        };
+        let boundary = start + ((x.end - start - 1) / period) * period;
+        if x.end == boundary + base {
+            group = Some(*x);
+        } else if let Some(g) = group.as_mut().filter(|g| g.end + base == x.end) {
+            g.end = x.end;
+            g.bar.close = x.bar.close;
+            g.bar.high = g.bar.high.max(x.bar.high);
+            g.bar.low = g.bar.low.min(x.bar.low);
+            g.bar.volume += x.bar.volume;
+        } else {
+            group = None;
+        }
+        if let Some(mut g) = group
+            && (x.end == boundary + period || x.end > minute(t))
+        {
+            g.end = boundary + period;
+            result.push(g);
+            group = None
+        }
+    }
+    result
+}
+fn load(symbol: &str, kind: usize, t: Time) -> Reply {
+    let id = fast::ticker(symbol).ok_or("代码无效")?;
+    let market = if symbol.ends_with(".SH") { 1 } else { 0 };
+    let url = match kind {
+        0 => format!("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={id}"),
+        1 => format!(
+            "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid={market}.{}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1&iscr=0",
+            &symbol[..6]
+        ),
+        _ => format!(
+            "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={id}&scale=5&ma=no&datalen=48"
+        ),
+    };
+    let raw = fast::request(&url)?;
+    let d = serde_json::from_slice::<V>(&raw).map_err(|_| "行情格式异常")?;
+    parse(symbol, kind, &d, t).ok_or("暂无今日有效数据")
+}
+#[derive(Default)]
+pub(in crate::tui) struct View {
+    symbol: String,
+    day: String,
+    period: usize,
+    pin: Option<usize>,
+    entries: BTreeMap<usize, (Vec<Point>, Instant)>,
+    errors: BTreeMap<usize, (&'static str, Instant)>,
+    pending: Option<(usize, mpsc::Receiver<Reply>)>,
+}
+impl View {
+    fn base(&self) -> usize {
+        self.period.min(5)
+    }
+    pub(in crate::tui) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn active(&self) -> bool {
+        self.period != 240
+    }
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            period: 240,
+            ..Self::default()
+        };
+    }
+    pub(super) fn cycle(&mut self, reverse: bool) {
+        let at = PERIODS.iter().position(|n| *n == self.period).unwrap_or(6);
+        self.period = PERIODS[(at + if reverse { 6 } else { 1 }) % 7];
+    }
+    fn points(&self, t: Time) -> Vec<Point> {
+        self.entries
+            .get(&self.base())
+            .map(|(data, _)| aggregate(data, self.base(), self.period, t))
+            .unwrap_or_default()
+    }
+    fn index(&self, v: &[Point]) -> usize {
+        self.pin.map_or(v.len() - 1, |n| {
+            v.partition_point(|x| x.end < n).min(v.len() - 1)
+        })
+    }
+    pub(super) fn shift(&mut self, key: Key, t: Time) {
+        if key == Key::End {
+            self.pin = None;
+            return;
+        }
+        let v = self.points(t);
+        if v.is_empty() {
+            return;
+        }
+        let i = self.index(&v);
+        self.pin = Some(
+            v[match key {
+                Key::Home => 0,
+                Key::Left | Key::Char('h') => i.saturating_sub(1),
+                _ => (i + 1).min(v.len() - 1),
+            }]
+            .end,
+        );
+    }
+    pub(in crate::tui) fn poll(&mut self, symbol: &str, t: Time, demo: bool, offline: bool) {
+        if !self.active() {
+            self.pending = None;
+            return;
+        }
+        if self.symbol != symbol || self.day != date(t) {
+            *self = Self {
+                symbol: symbol.to_owned(),
+                day: date(t),
+                period: self.period,
+                ..Self::default()
+            };
+        }
+        if let Some((k, rx)) = &self.pending {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(Ok(points)) => {
+                    self.entries.insert(*k, (points, Instant::now()));
+                    self.errors.remove(k);
+                }
+                other => {
+                    self.errors.insert(
+                        *k,
+                        (
+                            other.ok().and_then(|x| x.err()).unwrap_or("请求中断"),
+                            Instant::now(),
+                        ),
+                    );
+                }
+            }
+            self.pending = None;
+        }
+        let k = self.base();
+        if self
+            .errors
+            .get(&k)
+            .is_some_and(|(err, time)| err.contains("无权限") || time.elapsed().as_secs() < 120)
+            || self.entries.get(&k).is_some_and(|(_, time)| {
+                demo || !session::trading(t) || time.elapsed().as_secs() < 60
+            })
+        {
+            return;
+        }
+        if demo {
+            let points = (571..=900)
+                .filter(|&n| session_start(n).is_some() && n % k.max(1) == 0)
+                .map(|end| {
+                    let p = 10. + (end as f64 * 0.17).sin() * 0.3;
+                    Point {
+                        end,
+                        bar: Candle {
+                            day: t.date_naive(),
+                            open: p,
+                            close: p + 0.04,
+                            high: p + 0.08,
+                            low: p - 0.1,
+                            volume: (100 + end % 20) as f64 * 100.,
+                        },
+                    }
+                })
+                .collect();
+            self.entries.insert(k, (points, Instant::now()));
+            return;
+        }
+        if offline || !valid_symbol(symbol) {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.pending = Some((k, rx));
+        let code = symbol.to_owned();
+        thread::spawn(move || {
+            let _ = tx.send(load(&code, k, t));
+        });
+    }
+    pub(super) fn render(&self, app: &App, w: usize, h: usize) -> Vec<Line> {
+        let t = app.reference_time();
+        let pts = self.points(t);
+        let title = if self.period == 0 {
+            "分时".into()
+        } else {
+            format!("{} 分钟 K", self.period)
+        };
+        let source = if app.demo_time.is_some() {
+            "演示"
+        } else {
+            match self.base() {
+                0 => "腾讯",
+                1 => "东财",
+                _ => "新浪",
+            }
+        };
+        let mut out = vec![simple(
+            TEAL,
+            format!(
+                " FINS / {title}   {}   {source}   {}",
+                self.symbol, self.day
+            ),
+        )];
+        let help = " [ ] 周期   ← → 回看   End 跟随   Esc 返回";
+        if w < 34 || h < 14 {
+            out.push(simple(GOLD, "请放大终端"));
+            return finish(out, h, help);
+        }
+        if let Some((err, _)) = self.errors.get(&self.base()) {
+            out.push(simple(GOLD, format!("更新失败 · {err}  [ ] 切换周期")))
+        }
+        if pts.is_empty() {
+            if !self.errors.contains_key(&self.base()) {
+                out.push(simple(
+                    GOLD,
+                    if app.offline {
+                        "离线模式无分钟行情"
+                    } else if self.busy() {
+                        "正在查询…"
+                    } else {
+                        "等待完整数据"
+                    },
+                ))
+            }
+            return finish(out, h, help);
+        }
+        let i = self.index(&pts);
+        let x = pts[i];
+        let b = x.bar;
+        let status = if app.paused {
+            "暂停"
+        } else if x.end > minute(t) {
+            "形成中"
+        } else if self.pin.is_some() {
+            "定位"
+        } else {
+            "跟随"
+        };
+        out.push(simple(
+            GOLD,
+            format!(
+                " {} {status}  {:.2} 元   {} 股",
+                clock(x.end),
+                b.close,
+                b.volume
+            ),
+        ));
+        if self.period != 0 {
+            out.push(simple(
+                BASE,
+                format!(
+                    " 开 {:.2} 高 {:.2} 低 {:.2} 收 {:.2}",
+                    b.open, b.high, b.low, b.close
+                ),
+            ))
+        }
+        let width = w - 11;
+        let n = pts.len().min(width).min(if self.period == 0 {
+            width
+        } else {
+            app.window.max(1)
+        });
+        let start = i.saturating_sub(n / 2).min(pts.len() - n);
+        let view = &pts[start..start + n];
+        let bars = view.iter().map(|p| p.bar).collect::<Vec<_>>();
+        let height = h - out.len() - 6;
+        let mut graph = plot(&bars, i - start, width, height, 2, &[], &[]);
+        if self.period == 0 {
+            let lo = bars.iter().map(|b| b.close).fold(f64::INFINITY, f64::min);
+            let hi = bars.iter().map(|b| b.close).fold(0., f64::max);
+            for (r, row) in graph.iter_mut().take(height).enumerate() {
+                let mut cells = vec![(DIM, ' '); width];
+                let level = |p: f64| {
+                    if hi == lo {
+                        height / 2
+                    } else {
+                        ((hi - p) / (hi - lo) * (height - 1) as f64).round() as usize
+                    }
+                };
+                for (j, x) in view.iter().enumerate() {
+                    let col = if n == 1 {
+                        width / 2
+                    } else {
+                        j * (width - 1) / (n - 1)
+                    };
+                    let y = level(x.bar.close);
+                    if j > 0 && view[j - 1].end + 1 == x.end {
+                        let prev = level(view[j - 1].bar.close);
+                        if (prev.min(y)..=prev.max(y)).contains(&r) {
+                            cells[col] = (TEAL, '│')
+                        }
+                    }
+                    if r == y {
+                        cells[col] = if start + j == i {
+                            (GOLD, '●')
+                        } else {
+                            (TEAL, '•')
+                        }
+                    }
+                }
+                let label = if r == 0 || r == height - 1 || r == height / 2 {
+                    format!("{:>9.2} ┤", hi - (hi - lo) * r as f64 / (height - 1) as f64)
+                } else {
+                    "          │".into()
+                };
+                *row = line(label, &cells);
+            }
+        }
+        out.extend(graph);
+        out.push(simple(
+            DIM,
+            format!(
+                "           {}{}{}",
+                clock(view[0].end),
+                " ".repeat(width - 10),
+                clock(view[n - 1].end)
+            ),
+        ));
+        finish(out, h, help)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lunch_and_gaps() {
+        let t: Time = "2026-12-30T15:10:00+08:00".parse().unwrap();
+        let mut view = View::default();
+        view.reset();
+        view.cycle(false);
+        view.poll("SIM.A", t, true, false);
+        for (period, count) in [(0, 240), (1, 240), (5, 48), (15, 16), (30, 8), (60, 4)] {
+            assert_eq!(view.period, period);
+            view.poll("SIM.A", t, true, false);
+            let v = view.points(t);
+            assert_eq!(v.len(), count);
+            assert_eq!(v[count / 2 - 1].end, 690);
+            assert_eq!(v[count / 2].end, 780 + period.max(1));
+            view.cycle(false);
+        }
+        let mut data = view.entries[&5].0.clone();
+        data.remove(1);
+        let v = aggregate(&data, 5, 15, t);
+        assert_eq!(v.len(), 15);
+        assert_eq!(v[0].end, 600);
+        assert_eq!(
+            v[0].bar.volume,
+            data[2..5].iter().map(|p| p.bar.volume).sum::<f64>()
+        );
+    }
+    #[test]
+    fn normalize_minutes() {
+        let t: Time = "2026-12-30T10:00:00+08:00".parse().unwrap();
+        let raw = json!({"data":{"sh600000":{"data":{"date":"20261230","data":["0930 10.1 100","0931 10.3 121"]}}}});
+        assert_eq!(parse("600000.SH", 0, &raw, t).unwrap()[1].bar.volume, 2100.);
+        let raw =
+            json!({"data":{"code":"600000","trends":["2026-12-30 09:31,10,10.3,11,9,6,0,0"]}});
+        let x = parse("600000.SH", 1, &raw, t).unwrap()[0];
+        assert_eq!(x.bar.volume, 600.);
+        assert_eq!(x.bar.close, 10.3);
+        assert!(parse("000001.SZ", 1, &raw, t).is_none());
+        let bad = json!([{"day":"2026-12-30 09:35:00","open":"10","close":"11","low":"9","high":"9","volume":"100"}]);
+        assert!(parse("600000.SH", 5, &bad, t).is_none());
+    }
+}

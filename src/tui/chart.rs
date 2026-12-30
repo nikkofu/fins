@@ -2,6 +2,7 @@
 //! stays separate, including when a new quote arrives under a pinned cursor.
 use super::*;
 use chrono::NaiveDate;
+pub(super) mod minute;
 
 pub(super) struct Inspection {
     pub(super) symbol: String,
@@ -371,6 +372,9 @@ impl Inspection {
     }
 
     pub(super) fn render(&self, app: &App, w: usize, h: usize) -> Vec<Line> {
+        if app.minute.active() {
+            return app.minute.render(app, w, h);
+        }
         let symbol = &self.symbol;
         let data = &app.data;
         let mode = if app.demo_time.is_some() {
@@ -397,7 +401,7 @@ impl Inspection {
         {
             out[0] = simple(GOLD, format!(" 异动  {}", a.line()));
         }
-        let back = "p 对比  m 指标   g 问 AI   i 来源   Enter / Esc 返回   q 退出";
+        let back = "[ ] 周期  p 对比  m 指标   g 问 AI   i 来源   Enter / Esc 返回   q 退出";
         if w < 34 || h < 14 {
             out.push(simple(GOLD, "日 K 窗口至少 36 × 14"));
             return finish(out, h, back);
@@ -552,9 +556,9 @@ impl Inspection {
             out,
             h,
             if w >= 86 {
-                "a 均线 e EMA b 布林 v 副图 p 对比 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
+                "[ ] 周期  a 均线 e EMA b 布林 v 副图 p 对比 @ 对话 i 来源 ← → 回看 +/- 缩放 q 退出"
             } else {
-                "a/e/b 叠加 v 副图 c 清空 Esc 返回"
+                "[ ] 周期 a/e/b 叠加 v 副图 c 清空 Esc 返回"
             },
         )
     }
@@ -581,7 +585,21 @@ impl App {
         true
     }
     fn navigate_chart(&mut self, key: Key) -> bool {
+        let time = self.reference_time();
         if let Some(chart) = &mut self.chart {
+            if matches!(key, Key::Char('[' | ']')) {
+                self.minute.cycle(key == Key::Char('['));
+                return true;
+            }
+            if self.minute.active()
+                && matches!(
+                    key,
+                    Key::Home | Key::End | Key::Left | Key::Right | Key::Char('h' | 'l')
+                )
+            {
+                self.minute.shift(key, time);
+                return true;
+            }
             match key {
                 Key::Char('m') => self.indicators = !self.indicators,
                 Key::Enter | Key::Esc => self.chart = None,
@@ -601,6 +619,7 @@ impl App {
         if key == Key::Enter
             && let Some(symbol) = self.focused_symbol.clone()
         {
+            self.minute.reset();
             self.chart = Some(Inspection { symbol, day: None });
             return true;
         }

@@ -4,7 +4,7 @@ mod fields;
 use super::*;
 use std::{collections::BTreeMap, os::unix::net::UnixStream, sync::mpsc};
 type Batch = std::result::Result<Vec<V>, &'static str>;
-fn ticker(code: &str) -> Option<String> {
+pub(super) fn ticker(code: &str) -> Option<String> {
     if !valid_symbol(code) {
         return None;
     }
@@ -55,7 +55,7 @@ fn fetch_batch(codes: Vec<String>) -> Batch {
         Ok(quotes)
     }
 }
-fn request(url: &str) -> std::result::Result<Vec<u8>, &'static str> {
+pub(super) fn request(url: &str) -> std::result::Result<Vec<u8>, &'static str> {
     let raw = Command::new("/usr/bin/curl")
         .env_clear()
         .args([
