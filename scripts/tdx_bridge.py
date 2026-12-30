@@ -1,4 +1,5 @@
 """Read-only TdxAiData adapter. The SDK and its token live only in a private worker."""
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -111,13 +112,14 @@ def launch():
             time.sleep(.05)
         else:
             raise SystemExit("通达信启动超时")
-        raise SystemExit(subprocess.call([binary,"tui","--tdx"]))
+        raise SystemExit(subprocess.call([binary,"tui","--tdx"],env={**os.environ,"FINS_TDX_PYTHON":sys.executable}))
     finally:
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
 
-def serve():
+@contextmanager
+def private_sdk():
     os.umask(0o077)
     if not WHEEL.is_file() or hashlib.sha256(WHEEL.read_bytes()).hexdigest()!=SHA:
         raise SystemExit("请安装已校验的通达信 SDK，见 docs/alerts.md")
@@ -127,6 +129,17 @@ def serve():
     values=[v.split('=',1)[1] for v in path.read_text().splitlines() if v.startswith('TDX_API_KEY=')]
     if len(values)!=1 or not re.fullmatch(r'TDX-[A-Za-z0-9_.=-]+',values[0]):
         raise SystemExit("请检查 TDX_API_KEY 格式")
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='fins-tdx-') as folder:
+        with zipfile.ZipFile(WHEEL) as archive:
+            archive.extractall(folder)
+        ini=Path(folder)/'tdxaidata/lib/TdxAiData.ini'
+        ini.write_bytes(ini.read_bytes().replace(b'\ntoken=\n',b'\ntoken='+values[0].encode()+b'\n'))
+        yield folder
+
+def serve():
+    os.umask(0o077)
+    with private_sdk():
+        pass
     if SOCKET.exists() or SOCKET.is_symlink():
         raise SystemExit("本机行情通道已占用")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
@@ -136,11 +149,7 @@ def serve():
             print("通达信 · 等待 Fins 订阅",flush=True)
             while True:
                 conn,_=listener.accept()
-                with conn,tempfile.TemporaryDirectory(dir='/tmp',prefix='fins-tdx-') as folder:
-                    with zipfile.ZipFile(WHEEL) as archive:
-                        archive.extractall(folder)
-                    ini=Path(folder)/'tdxaidata/lib/TdxAiData.ini'
-                    ini.write_bytes(ini.read_bytes().replace(b'\ntoken=\n',b'\ntoken='+values[0].encode()+b'\n'))
+                with conn,private_sdk() as folder:
                     child=subprocess.Popen([sys.executable,'-I',str(Path(__file__).resolve()),'worker',str(conn.fileno())],
                         cwd=folder,env={'HOME':folder,'TMPDIR':folder,'PATH':'/usr/bin:/bin'},pass_fds=(conn.fileno(),),
                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

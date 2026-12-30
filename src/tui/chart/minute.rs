@@ -161,6 +161,36 @@ fn aggregate(data: &[Point], base: usize, period: usize, t: Time) -> Vec<Point> 
     }
     result
 }
+fn tdx_points(code: &str, t: Time) -> Reply {
+    let data = tdx::query(code, "minute")?;
+    let mut points = Vec::new();
+    for v in rows(&data) {
+        let at = stamp(&v[0]).ok_or("分钟时间未知")?;
+        let end = minute(at);
+        if date(at) != date(t)
+            || session_start(end).is_none()
+            || end > minute(t) + 1
+            || points.last().is_some_and(|p: &Point| p.end >= end)
+        {
+            return Err("分钟时间异常");
+        }
+        let num = |i: usize| v[i].as_f64().ok_or("分钟行情不完整");
+        let bar = Candle {
+            day: at.date_naive(),
+            open: num(1)?,
+            high: num(2)?,
+            low: num(3)?,
+            close: num(4)?,
+            volume: num(5)?,
+        };
+        points.push(Point {
+            end,
+            bar,
+            provisional: end > minute(t),
+        });
+    }
+    Ok(points)
+}
 fn load(symbol: &str, kind: usize, t: Time) -> Reply {
     let id = fast::ticker(symbol).ok_or("代码无效")?;
     let market = if symbol.ends_with(".SH") { 1 } else { 0 };
@@ -182,6 +212,7 @@ pub(in crate::tui) struct View {
     symbol: String,
     day: String,
     period: usize,
+    tdx: bool,
     pin: Option<usize>,
     entries: BTreeMap<usize, (Vec<Point>, Instant)>,
     errors: BTreeMap<usize, (&'static str, Instant)>,
@@ -193,6 +224,7 @@ impl Default for View {
             symbol: String::new(),
             day: String::new(),
             period: 240,
+            tdx: false,
             pin: None,
             entries: BTreeMap::new(),
             errors: BTreeMap::new(),
@@ -202,7 +234,7 @@ impl Default for View {
 }
 impl View {
     fn base(&self) -> usize {
-        self.period.min(5)
+        if self.tdx { 1 } else { self.period.min(5) }
     }
     pub(in crate::tui) fn busy(&self) -> bool {
         self.active() && self.pending.is_some()
@@ -247,13 +279,21 @@ impl View {
             .end,
         );
     }
-    pub(in crate::tui) fn poll(&mut self, symbol: &str, t: Time, demo: bool, offline: bool) {
+    pub(in crate::tui) fn poll(
+        &mut self,
+        symbol: &str,
+        t: Time,
+        demo: bool,
+        offline: bool,
+        tdx: bool,
+    ) {
         if !self.active() {
             return;
         }
         if self.symbol != symbol || self.day != date(t) {
             *self = Self {
                 symbol: symbol.to_owned(),
+                tdx,
                 day: date(t),
                 period: self.period,
                 ..Self::default()
@@ -318,7 +358,11 @@ impl View {
         self.pending = Some((k, rx));
         let code = symbol.to_owned();
         thread::spawn(move || {
-            let _ = tx.send(load(&code, k, t));
+            let _ = tx.send(if tdx {
+                tdx_points(&code, t)
+            } else {
+                load(&code, k, t)
+            });
         });
     }
     pub(super) fn render(&self, app: &App, w: usize, h: usize) -> Vec<Line> {
@@ -329,7 +373,9 @@ impl View {
         } else {
             format!("{} 分钟 K", self.period)
         };
-        let source = if app.demo_time.is_some() {
+        let source = if self.tdx {
+            "通达信"
+        } else if app.demo_time.is_some() {
             "演示"
         } else {
             match self.base() {
@@ -478,10 +524,10 @@ mod tests {
         let mut view = View::default();
         view.reset();
         view.cycle(false);
-        view.poll("SIM.A", t, true, false);
+        view.poll("SIM.A", t, true, false, false);
         for (period, count) in [(0, 240), (1, 240), (5, 48), (15, 16), (30, 8), (60, 4)] {
             assert_eq!(view.period, period);
-            view.poll("SIM.A", t, true, false);
+            view.poll("SIM.A", t, true, false, false);
             let v = view.points(t);
             assert_eq!(v.len(), count);
             assert_eq!(v[count / 2 - 1].end, 690);

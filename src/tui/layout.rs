@@ -176,7 +176,11 @@ impl App {
                 "↓"
             };
             page.head.truncate(1);
-            let fast = self.fast.label();
+            let fast = if self.tdx.enabled {
+                format!(" T 分笔 / 历史 / 板块   {}", self.fast.label())
+            } else {
+                self.fast.label()
+            };
             if !fast.is_empty() && h >= 17 {
                 page.head.push((DIM, fast));
             }
@@ -411,6 +415,8 @@ impl App {
         let w = usize::from(size.0.saturating_sub(2)).max(1);
         let mut frame: Vec<Line> = if self.conversation.open() {
             self.conversation.frame(w, usize::from(size.1))
+        } else if self.tdx.open {
+            self.tdx.frame(w, usize::from(size.1))
         } else if self.sectors.open {
             self.sector_frame(w, usize::from(size.1))
         } else if self.radar.open {

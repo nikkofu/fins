@@ -28,6 +28,7 @@ mod radar;
 mod sectors;
 mod showcase;
 mod sources;
+mod tdx;
 mod validation;
 mod watch;
 mod week;
@@ -312,6 +313,7 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    tdx: tdx::Detail,
     sectors: sectors::Sectors,
     radar: radar::Radar,
     fast: fast::Fast,
@@ -545,6 +547,7 @@ pub fn launch(mode: &str) -> Result<()> {
         window: 30,
         ..Default::default()
     };
+    app.tdx.enabled = tdx && !offline && demo_time.is_none();
     app.fast.enabled = fast && !offline && demo_time.is_none();
     if let Some(t) = app.demo_time {
         app.install_demo(t)?;
@@ -593,20 +596,24 @@ pub fn launch(mode: &str) -> Result<()> {
         {
             app.radar.engine.scan(&app.data, now());
         }
+        app.tdx.poll(app.reference_time());
         if let Some(c) = &app.chart
             && !app.paused
+            && !app.tdx.open
         {
             app.minute.poll(
                 &c.symbol,
                 app.reference_time(),
                 app.demo_time.is_some(),
                 app.offline,
+                app.tdx.enabled,
             );
         }
         app.conversation.poll();
         app.draw()?;
         if !event::poll(
             if app.conversation.busy()
+                || app.tdx.busy()
                 || app.sectors.open && app.sectors.busy()
                 || app.chart.is_some() && app.minute.busy() && !app.paused
                 || (app.bridge.busy() || app.fast.active()) && !app.paused && app.tab == 0
@@ -683,6 +690,9 @@ pub fn launch(mode: &str) -> Result<()> {
             app.index = 0;
             app.focused_symbol = None;
             app.scroll = 0;
+            continue;
+        }
+        if app.tdx_key(k.code) {
             continue;
         }
         if app.tab == 0
