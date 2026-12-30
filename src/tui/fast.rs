@@ -1,6 +1,7 @@
 //! Opt-in watchlist snapshots and local authorized push. Neither can write the collector's evidence.
 mod east;
 mod fields;
+mod health;
 use super::*;
 use std::{collections::BTreeMap, os::unix::net::UnixStream, sync::mpsc};
 type Batch = std::result::Result<Vec<V>, &'static str>;
@@ -78,6 +79,7 @@ pub(super) fn request(url: &str) -> std::result::Result<Vec<u8>, &'static str> {
         .ok_or("请求失败")?;
     let status = std::str::from_utf8(&raw.stdout[n + 1..]).map_err(|_| "请求失败")?;
     match status {
+        "000" if raw.status.code() == Some(52) => return Err("服务器未返回数据"),
         "401" | "403" => return Err("无权限，已停止"),
         "429" => return Err("请求过多，稍后重试"),
         "200" if raw.status.success() => (),
@@ -140,6 +142,8 @@ fn receive(mut socket: UnixStream, codes: Vec<String>, tx: mpsc::SyncSender<Batc
 pub(super) struct Fast {
     pub enabled: bool,
     east: east::East,
+    health: BTreeMap<String, health::Health>,
+    requested: Vec<String>,
     base: Option<V>,
     codes: Vec<String>,
     quotes: BTreeMap<String, V>,
@@ -167,6 +171,12 @@ impl Fast {
     }
     pub fn active(&self) -> bool {
         self.http.is_some() || self.stream.is_some() || self.east.busy()
+    }
+    pub fn quality(&self, s: &str) -> Vec<String> {
+        self.health
+            .get(s)
+            .map(health::Health::lines)
+            .unwrap_or_default()
     }
     pub fn label(&self) -> String {
         let mut parts = vec![];
@@ -261,6 +271,7 @@ impl Fast {
             self.stream = None;
             self.retry = None;
             self.codes = codes;
+            self.health.retain(|s, _| self.codes.contains(s));
             self.quotes.retain(|s, _| self.codes.contains(s));
             self.held.retain(|s, _| self.codes.contains(s));
         }
@@ -305,6 +316,14 @@ impl Fast {
             };
             if let Some(batch) = result {
                 self.http = None;
+                for s in &self.requested {
+                    if self.codes.contains(s) {
+                        self.health
+                            .entry(s.clone())
+                            .or_default()
+                            .record(false, s, &batch, t);
+                    }
+                }
                 self.elapsed = self.started.take().map(|t| t.elapsed().as_millis());
                 let delay = match batch {
                     Ok(items) => {
@@ -343,13 +362,15 @@ impl Fast {
             self.http = Some(rx);
             self.started = Some(Instant::now());
             let pool = self.codes.clone();
+            self.requested = pool.clone();
             self.status = "查询中";
             thread::spawn(move || {
                 let _ = tx.send(fetch_batch(pool));
             });
         }
         if self.enabled {
-            self.east.poll(&self.codes, &self.quotes, t);
+            self.east
+                .poll(&self.codes, &self.quotes, t, &mut self.health);
         }
         self.apply(d, t);
     }

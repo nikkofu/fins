@@ -5,6 +5,7 @@ pub(super) struct East {
     held: Option<V>,
     pending: Option<mpsc::Receiver<Batch>>,
     cursor: usize,
+    requested: String,
     due: Option<Instant>,
     blocked: bool,
     pub status: &'static str,
@@ -31,7 +32,13 @@ impl East {
         self.held = None;
         self.status = "";
     }
-    pub fn poll(&mut self, codes: &[String], primary: &BTreeMap<String, V>, t: Time) {
+    pub fn poll(
+        &mut self,
+        codes: &[String],
+        primary: &BTreeMap<String, V>,
+        t: Time,
+        health: &mut BTreeMap<String, health::Health>,
+    ) {
         let fresh = |q: &V| {
             stamp(&q["asof"]).is_some_and(|at| {
                 session::fresh(t, at) && (0..30000).contains(&(t - at).num_milliseconds())
@@ -54,6 +61,14 @@ impl East {
                 Err(_) => Err("请求中断"),
             };
             self.pending = None;
+            if codes.contains(&self.requested) {
+                health.entry(self.requested.clone()).or_default().record(
+                    true,
+                    &self.requested,
+                    &result,
+                    t,
+                );
+            }
             match result {
                 Ok(items) => {
                     for q in items {
@@ -100,6 +115,7 @@ impl East {
         };
         self.cursor = (i + 1) % codes.len();
         let code = codes[i].clone();
+        self.requested = code.clone();
         self.due = Some(Instant::now() + Wait::from_secs(if missing.is_some() { 5 } else { 30 }));
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some(rx);
@@ -142,6 +158,32 @@ impl East {
 mod tests {
     use super::*;
     #[test]
+    fn empty_response_backs_off_then_recovers_without_erasing_primary() {
+        let t: Time = "2026-12-30T10:05:00+08:00".parse().unwrap();
+        let code = "600000.SH".to_owned();
+        let codes = vec![code.clone()];
+        let mut e = East {
+            requested: code.clone(),
+            ..Default::default()
+        };
+        let mut quality = BTreeMap::new();
+        let row =
+            json!({"thscode":code,"asof":t.timestamp_millis(),"last_price":11.,"prev_price":10.});
+        let primary = BTreeMap::from([(code.clone(), row.clone())]);
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Err("服务器未返回数据")).unwrap();
+        e.pending = Some(rx);
+        e.poll(&codes, &primary, t, &mut quality);
+        assert!(e.due.unwrap() > Instant::now() + Wait::from_secs(55));
+        assert_eq!(e.select(&code, primary.get(&code)), Some(row.clone()));
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Ok(vec![row.clone()])).unwrap();
+        e.pending = Some(rx);
+        e.poll(&codes, &BTreeMap::new(), t, &mut quality);
+        assert_eq!(e.select(&code, None), Some(row));
+        assert!(quality[&code].lines()[0].contains("1/2"));
+    }
+    #[test]
     fn individual_backup_fills_one_gap_and_expires() {
         let t: Time = "2026-12-30T10:05:00+08:00".parse().unwrap();
         let mut e = East {
@@ -153,10 +195,15 @@ mod tests {
         send.send(Ok(vec![secondary.clone()])).unwrap();
         e.pending = Some(rx);
         let codes = ["000001.SZ".into(), "600000.SH".into()];
-        e.poll(&codes, &BTreeMap::new(), t);
+        e.poll(&codes, &BTreeMap::new(), t, &mut BTreeMap::new());
         assert_eq!(e.select(&codes[0], None), Some(secondary));
         assert!(e.select(&codes[1], None).is_none());
-        e.poll(&codes, &BTreeMap::new(), t + Duration::seconds(30));
+        e.poll(
+            &codes,
+            &BTreeMap::new(),
+            t + Duration::seconds(30),
+            &mut BTreeMap::new(),
+        );
         assert!(e.empty());
     }
     #[test]

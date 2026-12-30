@@ -199,6 +199,11 @@ impl App {
             ),
             (DIM, "报价时间与最后成交时间可能不同。".into()),
         ];
+        let stats = self.fast.quality(symbol);
+        if !stats.is_empty() {
+            lines.push((TEAL, "本次盯盘 · 本股行情质量".into()));
+            lines.extend(stats.into_iter().map(|s| (BASE, s)));
+        }
         let route = &data["dailySources"][symbol];
         let bars = rows(&data["bars"][symbol]);
         let end = bars
