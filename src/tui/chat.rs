@@ -582,7 +582,8 @@ impl App {
                         let result = match room.edit.take() {
                             Some(edit) => {
                                 if edit.apply().is_ok() {
-                                    "已保存自选 · 后台下次启动生效 · 新股可先 /stock 再 /quote"
+                                    self.bridge.dirty = true;
+                                    "已保存自选 · 行情列表已更新"
                                 } else {
                                     "保存失败或配置已变动，请重新检查 /watch"
                                 }
@@ -665,13 +666,18 @@ impl App {
                 }
                 let sym = ch.active.clone().unwrap();
                 let room = ch.rooms.get_mut(&sym).unwrap();
-                let has_quote = rows(&self.data["quotes"]["item"])
+                let current = rows(&self.data["quotes"]["item"])
                     .iter()
-                    .any(|q| q["thscode"] == sym);
+                    .find(|q| q["thscode"] == sym);
+                let supplemental = current.is_some_and(|q| q["bridge"].is_string());
+                let has_quote =
+                    current.is_some_and(|q| !supplemental || q["last_price"].is_number());
                 let ctx = context(
                     &self.data,
                     &sym,
-                    if has_quote {
+                    if has_quote && supplemental {
+                        "独立补取，按逐股时间核验，未纳入本批策略"
+                    } else if has_quote {
                         mode
                     } else {
                         "本股无采集快照，仅核对本轮 MCP 时间与数据"

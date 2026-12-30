@@ -140,6 +140,9 @@ impl App {
                         ),
                     ));
                     if p.list.len() - 1 == selected {
+                        if let Some(note) = q["bridge"].as_str() {
+                            p.detail.push(format!("扶摇 · {note} · 未纳入本批策略"));
+                        }
                         if w < 48 {
                             p.detail.push(format!("{s}  逐股 {}", when(&q["asof"])));
                             p.detail.push(format!(

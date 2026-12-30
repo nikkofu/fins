@@ -175,7 +175,19 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
         .unwrap_or("—".into());
     let fields = [
         ("代码", code.clone(), 9),
-        ("最新", val(&r["last_price"]), 9),
+        (
+            "最新",
+            if let Some(status) = r["bridge"].as_str().filter(|_| r["last_price"].is_null()) {
+                if status == "待取价" {
+                    "待取价".into()
+                } else {
+                    "未取到".into()
+                }
+            } else {
+                val(&r["last_price"])
+            },
+            9,
+        ),
         ("涨跌幅", gain, 10),
         ("成交量(股)", val(&r["volume"]), 12),
         ("日K趋势", spark(rows(&d["bars"][&code])), 8),
@@ -200,6 +212,7 @@ pub(super) fn table(d: &V, q: Option<&V>, width: usize) -> String {
 
 #[derive(Default)]
 pub(super) struct QuickAdd {
+    pub added: Option<String>,
     input: Option<String>,
     message: String,
 }
@@ -258,7 +271,8 @@ impl QuickAdd {
                 match add(&code) {
                     Ok(n) => {
                         self.input = None;
-                        self.message = format!("已添加 {code} · 自选 {n}/20 · 后台下次启动采集");
+                        self.message = format!("已添加 {code} · 自选 {n}/20");
+                        self.added = Some(code);
                     }
                     Err(why) => self.message = why.into(),
                 }
@@ -287,7 +301,7 @@ impl QuickAdd {
             DIM,
             if self.message.is_empty() {
                 if width >= 60 {
-                    " Enter 加入自选  Esc 取消  Ctrl+U 清空  ·  下次启动采集"
+                    " Enter 加入自选  Esc 取消  Ctrl+U 清空  ·  自动刷新"
                 } else {
                     " Enter 加入自选  Esc 取消"
                 }

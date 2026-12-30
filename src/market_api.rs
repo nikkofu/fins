@@ -113,6 +113,26 @@ fn transport(url: &str, key: &str, timeout: &str) -> Response {
     decode(&out.stdout, out.status.code())
 }
 
+// The interactive client has no exported key. Never pass it on argv or to a model.
+pub(super) fn watch_snapshot(symbol: &str) -> Response {
+    if !valid_symbol(symbol) || !config().is_ok_and(|c| c.symbols.iter().any(|s| s == symbol)) {
+        return Err(Issue::Permission);
+    }
+    let day = date(now());
+    if QUOTA_DAY.load(Ordering::Relaxed) == day.parse::<i64>().unwrap_or_default()
+        || fs::read_to_string("state/quota").is_ok_and(|v| v.trim() == day)
+    {
+        return Err(Issue::Quota);
+    }
+    let env =
+        provider::read_limited(std::path::Path::new(".env"), 65536).map_err(|_| Issue::Auth)?;
+    let key = env
+        .lines()
+        .find_map(|s| s.strip_prefix("FUYAO_API_KEY="))
+        .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or(Issue::Auth)?;
+    request(&format!("a-share/prices/snapshot?thscodes={symbol}"), key)
+}
 fn request(path: &str, key: &str) -> Response {
     let timeout = if path.contains("snapshot?limit=") {
         "45"

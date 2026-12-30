@@ -89,17 +89,39 @@ impl Retry {
         delay.min(until_boundary)
     }
 }
-pub fn wait(delay: u64) {
+// Accept only a fully validated watchlist. Hot reload never enables AI or changes strategy settings.
+fn update_pool(c: &mut Config, next: Result<Config>) -> bool {
+    let Ok(next) = next else { return false };
+    if next.symbols == c.symbols {
+        return false;
+    }
+    c.symbols = next.symbols;
+    true
+}
+pub fn wait(delay: u64, c: &mut Config) {
     let deadline = now().timestamp().saturating_add(delay as i64);
     loop {
         let remaining = deadline - now().timestamp();
-        if remaining <= 0 {
+        if update_pool(c, config()) || remaining <= 0 {
             break;
         }
-        pause(remaining.min(15) as u64);
+        pause(1);
     }
 }
 
+#[test]
+fn only_valid_watchlists_wake_collection() {
+    let make = || toml::from_str::<Config>(include_str!("../fins.example.toml")).unwrap();
+    let mut c = make();
+    assert!(!update_pool(&mut c, Ok(make())));
+    assert!(!update_pool(&mut c, Err("invalid".into())));
+    let mut next = make();
+    next.auto_review = !c.auto_review;
+    next.symbols.reverse();
+    assert!(update_pool(&mut c, Ok(next)));
+    assert_eq!(c.auto_review, make().auto_review);
+    assert_eq!(c.symbols[0], *make().symbols.last().unwrap());
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -286,7 +286,7 @@ fn publish(feed: &Feed, c: &Config, status: &str, delay: u64) -> V {
 fn merge_board(channel: &Feed, board: V) {
     channel.write().unwrap().merge(&board);
 }
-pub fn run(c: &Config) -> Result<()> {
+pub fn run(c: &mut Config) -> Result<()> {
     let listener = TcpListener::bind(HOST)?;
     let feed = Feed::default();
     publish(&feed, c, "启动中 · 正在核验缓存", 0);
@@ -381,7 +381,7 @@ pub fn run(c: &Config) -> Result<()> {
         if let Err(e) = records::sample(start, success, degraded, before, delay) {
             eprintln!("采样失败 {e}")
         }
-        session::wait(delay);
+        session::wait(delay, c);
     }
 }
 #[test]

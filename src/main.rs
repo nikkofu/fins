@@ -332,7 +332,7 @@ fn main() -> Result<()> {
     if mode == "validate" {
         return validation::run();
     }
-    let c = config()?;
+    let mut c = config()?;
     if mode == "flows" {
         if env::args().nth(2).as_deref() == Some("check") {
             return flows::check::run(&c);
@@ -409,7 +409,7 @@ fn main() -> Result<()> {
                 outln!("旧记录缺少当时的逐股筛选条件，未按现有配置推算。")
             }
         }
-        "live" => live::run(&c)?,
+        "live" => live::run(&mut c)?,
         "history" => desk::history(&c)?,
         "desk" => desk::render()?,
         "replay" | "timeline" => {
@@ -479,7 +479,7 @@ fn main() -> Result<()> {
                         eprintln!("计划约 {delay} 秒后再核对");
                     }
                 }
-                session::wait(delay)
+                session::wait(delay, &mut c)
             }
         }
         _ => {

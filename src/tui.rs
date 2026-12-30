@@ -1,4 +1,4 @@
-//! Read-only terminal client. The collector owns the only market-data connection.
+//! Terminal client. Supplement missing watchlist rows separately from published batches.
 use super::*;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
@@ -14,6 +14,7 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+mod bridge;
 mod chart;
 mod chat;
 mod composer;
@@ -209,7 +210,7 @@ pub(crate) fn test_page(data: V, tab: usize) -> String {
 }
 // Keep the original response intact for local workspace matching and audit.
 fn display_quote<'a>(data: &V, row: &'a V) -> std::borrow::Cow<'a, V> {
-    if data["plan"]["quote_state"] == "awaiting_open" {
+    if data["plan"]["quote_state"] == "awaiting_open" && row["bridge"].is_null() {
         std::borrow::Cow::Owned(
             json!({"thscode":row["thscode"],"asof":row["asof"],"prev_price":row["prev_price"],"volume":row["volume"]}),
         )
@@ -305,6 +306,7 @@ struct App {
     account: V,
     experiment: V,
     train: bool,
+    bridge: bridge::Bridge,
     quick_add: watch::QuickAdd,
     sort_key: usize,
     ascending: bool,
@@ -343,6 +345,7 @@ impl App {
             self.reload_day();
             return;
         }
+        self.bridge.restore(&mut self.data);
         let live = if self.offline {
             Err("离线".into())
         } else {
@@ -374,6 +377,9 @@ impl App {
             }
         }
         self.load_screen();
+        if !self.offline && self.tab == 0 {
+            self.bridge.sync(&mut self.data);
+        }
         if self.sources.is_some() {
             self.reload_flows();
         }
@@ -431,6 +437,9 @@ impl App {
 impl App {
     fn jump(&mut self, tab: usize) {
         self.tab = tab;
+        if tab == 0 {
+            self.bridge.dirty = true;
+        }
         self.week = None;
         self.forward = None;
         self.show_brief = false;
@@ -540,15 +549,20 @@ pub fn launch(mode: &str) -> Result<()> {
             app.refresh(&mut tag);
             next = Instant::now() + Wait::from_secs(3)
         }
+        if !app.offline && app.demo_time.is_none() {
+            app.bridge.poll(&mut app.data, app.paused || app.tab != 0);
+        }
         app.conversation.poll();
         app.draw()?;
-        if !event::poll(if app.conversation.busy() {
-            Wait::from_millis(100)
-        } else if app.paused {
-            Wait::from_secs(60)
-        } else {
-            next.saturating_duration_since(Instant::now())
-        })? {
+        if !event::poll(
+            if app.conversation.busy() || app.bridge.busy() && !app.paused && app.tab == 0 {
+                Wait::from_millis(100)
+            } else if app.paused {
+                Wait::from_secs(60)
+            } else {
+                next.saturating_duration_since(Instant::now())
+            },
+        )? {
             continue;
         }
         let k = match event::read()? {
@@ -569,6 +583,12 @@ pub fn launch(mode: &str) -> Result<()> {
         let adding = app.quick_add.active();
         app.quick_add.key(k.code, k.modifiers);
         if adding {
+            if let Some(code) = app.quick_add.added.take() {
+                app.focused_symbol = Some(code);
+                app.query.clear();
+                app.scroll = 0;
+                app.bridge.dirty = true;
+            }
             continue;
         }
         if app.conversation.open() {

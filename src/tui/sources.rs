@@ -29,6 +29,9 @@ fn age(value: &V, now: Time) -> String {
 }
 
 pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
+    if row["bridge"].is_string() {
+        return (GOLD, "独立补取，非整批确认报价");
+    }
     let p = &snapshot["plan"];
     let Some(at) = stamp(&row["asof"]) else {
         return (GOLD, "缺少逐股时间");
