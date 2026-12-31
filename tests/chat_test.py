@@ -60,7 +60,7 @@ printf '{"type":"text","part":{"sessionID":"ses_Test123456789","text":"%s"}}\\n'
             master,slave=pty.openpty()
             fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",35,152,0,0))
             proc=subprocess.Popen([ROOT/"target/release/fins","tui"],cwd=root,env={"PATH":"/bin:/usr/bin","TERM":"xterm-256color","FUYAO_API_KEY":"PRIVATE"},stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
-            def see(key,text):
+            def see(key,text,*also):
                 if key:os.write(master,key)
                 buf=b""
                 until=time.monotonic()+7
@@ -68,7 +68,7 @@ printf '{"type":"text","part":{"sessionID":"ses_Test123456789","text":"%s"}}\\n'
                     if select.select([master],[],[],.2)[0]:
                         buf+=os.read(master,65536)
                         self.assertNotIn(b"PRIVATE",buf)
-                        if text.encode() in buf:return
+                        if all(value.encode() in buf for value in (text,*also)):return
                 self.fail(text)
             try:
                 see(None,"q 退出")
@@ -155,7 +155,8 @@ print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"moc
                 see(None,"核对开盘价格与成交量")
                 see(None,"正在调用 · 历史行情")
                 see(None,"已完成 · 历史行情")
-                see(None,"LIVE_DONE")
+                # The stream can display the complete text before the job releases Enter.
+                see(None,"LIVE_DONE","本轮结束")
                 see(b"LIVE_PROGRESS\r","模型已开始处理")
                 see(b"\x03","已取消")
                 self.assertFalse(list(state.glob("*agents*")))
