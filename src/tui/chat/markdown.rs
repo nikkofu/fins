@@ -22,35 +22,101 @@ pub(in crate::tui) const CODE: Color = Color::Rgb {
     b: 143,
 };
 
+// A delta can stop inside a delimiter. Keep styles local to this line,
+// and never interpret escaped stars, literal code, *ST names or arithmetic.
 fn inline(mut s: &str, base: Color) -> Line {
     let mut spans = vec![];
-    while let Some(i) = s.find(['*', '`']) {
-        if i > 0 {
-            spans.push((base, s[..i].into()));
-        }
-        s = &s[i..];
-        let (mark, ink) = if s.starts_with("**") {
-            ("**", STRONG)
-        } else if s.starts_with('`') {
-            ("`", CODE)
+    let mut bold = false;
+    let mut italic = false;
+    let mut prev = None;
+    while !s.is_empty() {
+        let ink = if bold {
+            STRONG
+        } else if italic {
+            EMPHASIS
         } else {
-            ("*", EMPHASIS)
+            base
         };
-        s = &s[mark.len()..];
-        if let Some(end) = s
-            .find(mark)
-            .filter(|n| *n > 0 && !s[..*n].starts_with(' ') && !s[..*n].ends_with(' '))
-        {
-            spans.push((ink, s[..end].into()));
-            s = &s[end + mark.len()..];
-        } else {
-            spans.push((base, mark.into()));
+        let n = s.find(['*', '`', '\\']).unwrap_or(s.len());
+        if n > 0 {
+            spans.push((ink, s[..n].into()));
+            prev = s[..n].chars().next_back();
+            s = &s[n..];
+            continue;
         }
-    }
-    if !s.is_empty() {
-        spans.push((base, s.into()));
+        if s.starts_with('\\') {
+            let literal = if s[1..].starts_with(['*', '`', '\\']) {
+                s = &s[1..];
+                true
+            } else {
+                false
+            };
+            prev = s.chars().next();
+            spans.push((ink, s[..1].into()));
+            s = &s[1..];
+            if literal {
+                prev = None;
+            }
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix('`') {
+            let (code, tail) = rest.split_once('`').unwrap_or((rest, ""));
+            spans.push((CODE, code.into()));
+            s = tail;
+            prev = None;
+            continue;
+        }
+        let rest = s.trim_start_matches('*');
+        let n = s.len() - rest.len();
+        if n == 3 && rest.starts_with("ST") {
+            bold = !bold;
+            spans.push((STRONG, "*".into()));
+            s = rest;
+            prev = None;
+            continue;
+        }
+        let next = rest.chars().next();
+        let arithmetic = prev.is_some_and(|c: char| c.is_ascii_digit() || c == ')')
+            && next.is_some_and(|c| c.is_ascii_digit() || c == '(');
+        if n > 3
+            || arithmetic
+            || (n == 1
+                && (rest.starts_with("ST")
+                    || (!italic && next.is_some_and(char::is_whitespace))
+                    || (prev.is_some_and(|c| c.is_ascii_alphabetic())
+                        && next.is_some_and(|c| c.is_ascii_alphabetic()))))
+        {
+            spans.push((ink, s[..n].into()));
+        } else {
+            if n >= 2 {
+                bold = !bold;
+            }
+            if n % 2 == 1 {
+                italic = !italic;
+            }
+        }
+        s = rest;
+        prev = None;
     }
     spans
+}
+
+pub(super) fn plain(s: &str) -> String {
+    inline(s.strip_prefix("* ").unwrap_or(s), BASE)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect()
+}
+
+pub(super) fn work(out: &mut Vec<Line>, body: &str, w: usize) {
+    for line in body.lines() {
+        paragraph(
+            out,
+            w.saturating_sub(2).max(12),
+            "  · ",
+            inline(line.strip_prefix("* ").unwrap_or(line), EMPHASIS),
+        );
+    }
 }
 
 fn paragraph(out: &mut Vec<Line>, width: usize, prefix: &str, spans: Line) {
@@ -149,7 +215,29 @@ pub(super) fn render(out: &mut Vec<Line>, body: &str, w: usize) {
 mod tests {
     use super::*;
     #[test]
-    fn formatted_chinese_wraps_and_unfinished_markers_are_literal() {
+    fn streamed_stars_and_financial_literals() {
+        for s in [
+            "*",
+            "**",
+            "**持",
+            "**持有*",
+            "**持有**",
+            "***重点***",
+            "**关注 *风险* 区间**",
+            "** 关注 **",
+            "*观察*▍",
+        ] {
+            assert!(!plain(s).contains('*'), "{s}");
+        }
+        assert_eq!(
+            plain(r"*ST示例 10*20 3 * 4 `**原文**` \*"),
+            "*ST示例 10*20 3 * 4 **原文** *"
+        );
+        assert_eq!(plain("* ***ST示例**"), "*ST示例");
+        assert_eq!(plain("**收盘价**与*量能*"), "收盘价与量能");
+    }
+    #[test]
+    fn formatted_chinese_wraps_and_unfinished_markers_are_hidden() {
         let mut lines = vec![];
         render(
             &mut lines,
@@ -168,7 +256,7 @@ mod tests {
             (EMPHASIS, "风险"),
             (CODE, "MA20"),
             (CODE, "**原文**"),
-            (BASE, "**未完成"),
+            (STRONG, "未完成"),
         ] {
             assert!(spans.contains(&(c, s.to_owned())), "{spans:?}");
         }

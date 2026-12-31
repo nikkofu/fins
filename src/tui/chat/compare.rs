@@ -134,7 +134,7 @@ pub(super) fn ask(
         let _ = tx.send(Event::Progress(a));
     }) {
         Ok(reply) => format!(
-            "{label}  {}\n用量 {} Token · {:.1} 秒",
+            "回答  {label}  {}\n用量 {} Token · {:.1} 秒",
             reply.answer,
             val(&reply.usage["total"]),
             start.elapsed().as_secs_f32()

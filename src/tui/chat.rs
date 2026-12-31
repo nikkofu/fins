@@ -288,10 +288,12 @@ impl Chat {
                 }
                 continue;
             }
+            if let Some(body) = s.strip_prefix("  · ") {
+                markdown::work(&mut lines, body, w);
+                continue;
+            }
             let color = if s.starts_with("! ") || s.contains("未自动重试") {
                 RED
-            } else if s.starts_with("  · ") {
-                markdown::EMPHASIS
             } else if s.starts_with("✓") {
                 TEAL
             } else {
@@ -344,11 +346,7 @@ impl Chat {
                     lines.push(vec![(markdown::TITLE, "  ● 回答".into())]);
                     markdown::render(&mut lines, &draft, w);
                 } else {
-                    lines.extend(
-                        wrap(&draft, self.width)
-                            .into_iter()
-                            .map(|x| vec![(markdown::EMPHASIS, format!("  · {x}"))]),
-                    );
+                    markdown::work(&mut lines, &draft, w);
                 }
                 activity.text.clear();
             }
@@ -456,7 +454,7 @@ fn live_rows(
     ]];
     let count = height.saturating_sub(1 + usize::from(show_tool)).min(2);
     if visible && count > 0 && !a.text.is_empty() {
-        let wrapped = wrap(&a.text, w.saturating_sub(4).max(1));
+        let wrapped = wrap(&markdown::plain(&a.text), w.saturating_sub(4).max(1));
         let first = wrapped.len().saturating_sub(count);
         for (i, part) in wrapped[first..].iter().enumerate() {
             lines.push(vec![
@@ -651,7 +649,7 @@ fn run(
         }
         if team && round < 3 {
             let note = format!("{} · {}", ROLES[role].0, reply.answer);
-            let _ = tx.send(Event::Line(note.clone()));
+            let _ = tx.send(Event::Line(format!("回答  {note}")));
             opinions.push(note);
             continue;
         }
