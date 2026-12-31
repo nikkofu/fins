@@ -450,7 +450,25 @@ impl App {
                 }
                 let text = wrap(span, remaining).into_iter().next().unwrap_or_default();
                 remaining = remaining.saturating_sub(text.width());
+                use chat::markdown::{CODE, EMPHASIS, STRONG, TITLE};
+                use crossterm::style::{Attribute, SetAttribute, SetBackgroundColor};
+                match *color {
+                    TITLE | STRONG => queue!(buf, SetAttribute(Attribute::Bold))?,
+                    EMPHASIS => queue!(buf, SetAttribute(Attribute::Italic))?,
+                    CODE => queue!(
+                        buf,
+                        SetBackgroundColor(Color::Rgb {
+                            r: 41,
+                            g: 44,
+                            b: 53
+                        })
+                    )?,
+                    _ => (),
+                }
                 queue!(buf, Ink(*color), Print(text))?;
+                if matches!(*color, TITLE | STRONG | EMPHASIS | CODE) {
+                    queue!(buf, SetAttribute(Attribute::Reset))?;
+                }
             }
         }
         if let Some((x, y)) = add_cursor.or_else(|| self.conversation.cursor()) {

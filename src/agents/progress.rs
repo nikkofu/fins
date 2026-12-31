@@ -23,7 +23,13 @@ fn display(s: &str) -> String {
         .chars()
         .filter(|c| !c.is_control() || c.is_whitespace())
         .filter(|c| !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .map(|c| {
+            if c.is_whitespace() && c != '\n' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>();
     let lower = text.to_ascii_lowercase();
     if [
@@ -305,7 +311,7 @@ mod tests {
             json!({"type":"text","part":{"text":"已完成\n第一项\u{1b}"}}),
         )
         .unwrap();
-        assert_eq!(a.text, "已完成 第一项");
+        assert_eq!(a.text, "已完成\n第一项");
         let v=event(&mut t,"opencode",json!({"type":"tool_use","part":{"tool":"bash","state":{"status":"running","input":{"command":"PRIVATE"}}}})).unwrap();
         assert!(!format!("{v:?}").contains("PRIVATE"));
         let v = event(
