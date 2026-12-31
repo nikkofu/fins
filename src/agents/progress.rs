@@ -139,6 +139,8 @@ impl Tail {
                 _ => (),
             },
             "opencode" => match s("/type") {
+                "response_delta" => self.message("正在回答", s("/part/text"), true),
+                "summary_delta" => self.message("推理摘要", s("/part/text"), true),
                 "step_start" => self.state.label = "模型已开始处理",
                 "reasoning" => {
                     let summary = s("/part/summary");

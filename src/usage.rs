@@ -38,6 +38,10 @@ pub fn parse(provider: &str, raw: &str) -> Result<(String, V)> {
                 &u["cached_input_tokens"],
                 None,
             ),
+            "opencode" if v["type"] == "response_delta" => {
+                answer.push_str(p["text"].as_str().unwrap_or_default());
+                continue;
+            }
             "opencode" if v["type"] == "text" => {
                 answer.push_str(&clean_text(&p["text"]));
                 continue;

@@ -99,7 +99,7 @@ pub(super) fn prepare(
     let data = json!({"question":question,"compared":items,"checked":t.to_rfc3339()});
     lines.push(format!("问题  {question}"));
     lines.push(format!(
-        "将发送所选股票的量价、估值和近期异动{}。F6 查看明细。",
+        "将发送所选股票的量价、估值和近期异动{}。输入 /tools 查看明细。",
         if flows {
             "，包括上列资金数据"
         } else {
@@ -139,7 +139,7 @@ pub(super) fn ask(
             val(&reply.usage["total"]),
             start.elapsed().as_secs_f32()
         ),
-        Err(_) => "对比失败，可按 F4 切换模型后重新准备".into(),
+        Err(_) => "对比失败，可用 /models 切换模型后重新准备".into(),
     };
     let _ = tx.send(Event::Line(text));
 }

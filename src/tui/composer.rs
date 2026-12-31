@@ -3,37 +3,40 @@ use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 
 const LIMIT: usize = 600;
-const COMMANDS: &[&str] = &[
-    "/context",
-    "/data",
-    "/refresh",
-    "/compare ",
-    "/compare-flow ",
-    "/send",
-    "/tools",
-    "/quote",
-    "/valuation",
-    "/quant",
-    "/history",
-    "/team ",
-    "/model",
-    "/role",
-    "/session",
-    "/stock ",
-    "/watch",
-    "/add ",
-    "/remove ",
-    "/move ",
-    "/apply",
-    "/cancel",
-    "/save",
-    "/resume",
-    "/reset",
-    "/pin ",
-    "/unpin",
-    "/clear",
-    "/new",
-    "/help",
+const COMMANDS: &[(&str, &str)] = &[
+    ("/models", "选择服务和模型"),
+    ("/level", "选择分析深度"),
+    ("/role", "切换研究角色"),
+    ("/tools", "展开或收起工具详情"),
+    ("/model", "轮换已配置模型"),
+    ("/acp", "连接本机 AI 服务"),
+    ("/data", "查看资料覆盖"),
+    ("/refresh", "补齐本股资料"),
+    ("/context", "查看发送给 AI 的资料"),
+    ("/compare ", "比较多只股票"),
+    ("/compare-flow ", "比较股票并包含资金"),
+    ("/send", "确认预览或准备问题"),
+    ("/quote", "查询行情"),
+    ("/valuation", "查询估值"),
+    ("/quant", "历史验证"),
+    ("/history", "日线记录"),
+    ("/team ", "多角色会审"),
+    ("/session", "查看会话"),
+    ("/stock ", "切换股票"),
+    ("/watch", "查看自选"),
+    ("/add ", "添加自选"),
+    ("/remove ", "移除自选"),
+    ("/move ", "移动自选"),
+    ("/apply", "确认自选变更"),
+    ("/cancel", "放弃预览或自选变更"),
+    ("/save", "保存对话"),
+    ("/resume", "恢复对话"),
+    ("/reset", "重新开始模型会话"),
+    ("/pin ", "修改备注"),
+    ("/unpin", "删除备注"),
+    ("/clear", "清空对话"),
+    ("/new", "新建对话"),
+    ("/help", "查看帮助"),
 ];
 #[derive(Default)]
 pub(super) struct Editor {
@@ -43,6 +46,7 @@ pub(super) struct Editor {
     recall: usize,
     draft: Option<(String, usize)>,
     limited: bool,
+    selected: Option<usize>,
 }
 #[derive(Default)]
 struct Row {
@@ -95,7 +99,83 @@ impl Editor {
                 .next()
                 .map_or(0, str::len)
     }
+    fn suggestions(&self) -> Vec<(&'static str, &'static str)> {
+        if !self.text.starts_with('/')
+            || self.text.contains(char::is_whitespace)
+            || self.pos != self.text.len()
+        {
+            return vec![];
+        }
+        let mut options: Vec<_> = COMMANDS
+            .iter()
+            .copied()
+            .filter(|(cmd, _)| cmd.starts_with(&self.text))
+            .collect();
+        options.sort_by_key(|(cmd, _)| cmd.trim() != self.text);
+        options
+    }
+    pub fn menu(&self, limit: usize) -> Vec<Line> {
+        let choices = self.suggestions();
+        let selected = self
+            .selected
+            .unwrap_or(0)
+            .min(choices.len().saturating_sub(1));
+        let start = selected
+            .saturating_sub(limit / 2)
+            .min(choices.len().saturating_sub(limit));
+        choices
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(limit)
+            .map(|(i, (cmd, name))| {
+                let on = i == selected;
+                vec![
+                    (
+                        if on { TEAL } else { DIM },
+                        format!(" {} {:<15} ", if on { "›" } else { " " }, cmd),
+                    ),
+                    (if on { BASE } else { DIM }, name.into()),
+                ]
+            })
+            .collect()
+    }
+    pub fn menu_key(&mut self, key: Key) -> bool {
+        let choices = self.suggestions();
+        if choices.is_empty() {
+            return false;
+        }
+        let n = choices.len();
+        let i = self.selected.unwrap_or(0).min(n - 1);
+        match key {
+            Key::Down => self.selected = Some((i + 1) % n),
+            Key::Up => self.selected = Some((i + n - 1) % n),
+            Key::Esc => {
+                self.take();
+            }
+            Key::Tab | Key::Enter => {
+                let cmd = choices[i].0;
+                if key == Key::Enter && self.text == "/pin" && self.selected.is_none() {
+                    return false;
+                }
+                if key == Key::Enter
+                    && self.selected.is_none()
+                    && self.text != "/"
+                    && self.text != cmd.trim()
+                {
+                    return false;
+                }
+                self.text = cmd.into();
+                self.pos = self.text.len();
+                self.edited();
+                return key == Key::Tab || cmd.ends_with(' ');
+            }
+            _ => return false,
+        }
+        true
+    }
     fn edited(&mut self) {
+        self.selected = None;
         self.goal = None;
         self.recall = 0;
         self.draft = None;
@@ -126,6 +206,9 @@ impl Editor {
         self.text.insert_str(self.pos, &filtered);
         self.pos += filtered.len();
         self.edited();
+    }
+    pub fn command(&self) -> bool {
+        self.text.starts_with('/')
     }
     pub fn empty(&self) -> bool {
         self.text.is_empty()
@@ -217,12 +300,8 @@ impl Editor {
             Key::Enter if m.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
                 self.insert("\n")
             }
-            Key::Tab if self.text.starts_with('/') => {
-                if let Some(cmd) = COMMANDS.iter().find(|x| x.starts_with(&self.text)) {
-                    self.text = cmd.to_string();
-                    self.pos = self.text.len();
-                    self.edited();
-                }
+            Key::Tab => {
+                self.menu_key(key);
             }
             Key::Char(c) if !ctrl && !c.is_control() => self.insert(&c.to_string()),
             _ => (),
@@ -241,7 +320,10 @@ impl Editor {
                 " │ "
             };
             let body = if self.text.is_empty() {
-                (DIM, format!("问问 {sym} 的走势、估值与风险…   / 查看命令"))
+                (
+                    DIM,
+                    format!("问问 {sym} 的走势、估值与风险…   按回车打开菜单"),
+                )
             } else {
                 (BASE, row.text.clone())
             };
@@ -250,16 +332,10 @@ impl Editor {
         let hint = if self.limited {
             "超过 600 字，未插入，请缩短内容".to_string()
         } else if self.text.starts_with('/') && !self.text.contains(' ') {
-            let options = COMMANDS
-                .iter()
-                .filter(|s| s.starts_with(&self.text))
-                .take(5)
-                .copied()
-                .collect::<Vec<_>>();
-            if options.is_empty() {
+            if self.suggestions().is_empty() {
                 "未知命令 · /help".into()
             } else {
-                format!("Tab 补全  {}", options.join("  "))
+                "↑↓ 选择  Enter 确认  Tab 补全  Esc 取消".into()
             }
         } else {
             format!(
@@ -275,6 +351,26 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_menu_needs_no_function_keys() {
+        let mut e = Editor::default();
+        e.insert("/");
+        assert!(e.menu_key(Key::Down));
+        assert!(!e.menu_key(Key::Enter));
+        assert_eq!(e.take(), "/level");
+        e.insert("/model");
+        assert!(!e.menu_key(Key::Enter));
+        assert_eq!(e.take(), "/model");
+        e.insert("/pin");
+        assert!(!e.menu_key(Key::Enter));
+        assert_eq!(e.take(), "/pin");
+        e.insert("/stock");
+        assert!(e.menu_key(Key::Enter));
+        assert_eq!(e.take(), "/stock ");
+        e.insert("/");
+        assert!(e.menu_key(Key::Esc));
+        assert!(e.empty());
+    }
     #[test]
     fn grapheme_cursor_and_recall() {
         let mut e = Editor::default();

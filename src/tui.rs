@@ -644,7 +644,8 @@ pub fn launch(mode: &str) -> Result<()> {
         app.conversation.poll();
         app.draw()?;
         if !event::poll(
-            if app.conversation.busy()
+            if app.conversation.choosing()
+                || app.conversation.busy()
                 || app.tdx.busy()
                 || app.sectors.open && app.sectors.busy()
                 || app.chart.is_some() && app.minute.busy() && !app.paused

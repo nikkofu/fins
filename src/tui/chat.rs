@@ -1,5 +1,7 @@
 //! Manual, stock-scoped research. Model output never becomes a command.
 mod compare;
+mod menu;
+mod picker;
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -114,6 +116,8 @@ impl Room {
 #[derive(Default)]
 pub(super) struct Chat {
     active: Option<String>,
+    picker: Option<picker::Picker>,
+    menu: Option<menu::Menu>,
     rooms: BTreeMap<String, Room>,
     role: usize,
     model: usize,
@@ -133,6 +137,9 @@ impl Chat {
         self.active.as_ref().and(self.caret)
     }
     pub(super) fn paste(&mut self, text: &str) {
+        if self.choosing() || self.menu.is_some() {
+            return;
+        }
         if let Some(sym) = &self.active {
             self.rooms.get_mut(sym).unwrap().input.insert(text);
         }
@@ -212,6 +219,14 @@ impl Chat {
         }
     }
     pub(super) fn frame(&mut self, w: usize, h: usize) -> Vec<Line> {
+        if let Some(m) = &self.menu {
+            self.caret = None;
+            return m.frame(self, w, h);
+        }
+        if let Some(p) = &mut self.picker {
+            self.caret = None;
+            return p.frame(w, h);
+        }
         let sym = self.active.as_ref().unwrap();
         let room = &self.rooms[sym];
         let route = self
@@ -226,14 +241,11 @@ impl Chat {
         let mut out = vec![
             vec![(
                 TEAL,
-                format!(" FINS  /  {sym}   {}   F3 换角色", ROLES[self.role].0),
+                format!(" FINS  /  {sym}   {}   Tab 打开菜单", ROLES[self.role].0),
             )],
             vec![(
                 GOLD,
-                format!(
-                    " {} · F4 模型   {route}",
-                    if bound { "继续对话" } else { "新会话" }
-                ),
+                format!(" {} · {route}", if bound { "继续对话" } else { "新会话" }),
             )],
             vec![(DIM, " Enter 发送给 AI · 可能单独计费 · 不会下单".into())],
         ];
@@ -276,7 +288,7 @@ impl Chat {
         if h >= 17 {
             out.push(vec![]);
         }
-        let status = if let Some((symbol, _, cancel)) = &self.job {
+        let mut status = if let Some((symbol, _, cancel)) = &self.job {
             let job_here = symbol == sym;
             let running = !cancel.load(Ordering::Relaxed);
             let room_for_status = h.saturating_sub(out.len() + input.len() + 2).max(1);
@@ -301,6 +313,14 @@ impl Chat {
         } else {
             vec![vec![(DIM, format!(" {hint}"))]]
         };
+        if !self.busy() {
+            let limit = h.saturating_sub(out.len() + input.len() + 3).min(6);
+            let mut menu = room.input.menu(limit);
+            if !menu.is_empty() {
+                menu.append(&mut status);
+                status = menu;
+            }
+        }
         let available = h.saturating_sub(out.len() + status.len() + 2 + input.len());
         self.scroll = self.scroll.min(lines.len().saturating_sub(available));
         let end = lines.len() - self.scroll;
@@ -311,9 +331,9 @@ impl Chat {
         self.caret = Some((x.min(w - 1) as u16, (out.len() + y) as u16));
         out.extend(input);
         let footer = if w >= 79 {
-            " Enter 发送  Ctrl+J 换行  ↑↓ 历史  Tab 补全  F6 工具详情  PgUp/Dn 回看  Esc 收起"
+            " Enter 发送   Tab 菜单   / 快捷操作   Ctrl+J 换行   ↑↓ 历史   Esc 收起"
         } else {
-            " Enter 发送  Ctrl+J 换行  Esc 收起"
+            " Tab 菜单   Enter 发送   Esc 收起"
         };
         out.push(vec![(TEAL, footer.into())]);
         out.truncate(h);
@@ -558,7 +578,7 @@ fn run(
         )));
         if reply.failure.is_some() {
             let hint = if matches!(reply.failure, Some("auth" | "quota" | "rate")) {
-                " · 可按 F4 换模型后重新提问，未自动重试"
+                " · 可用 /models 换模型后重新提问，未自动重试"
             } else {
                 ""
             };
@@ -756,8 +776,81 @@ impl App {
     }
     pub(super) fn chat_key(&mut self, key: Key, modifiers: KeyModifiers) {
         let ch = &mut self.conversation;
+        let key = if modifiers.contains(KeyModifiers::CONTROL) {
+            match key {
+                Key::Char('g') => Key::F(5),
+                Key::Char('l') => Key::F(7),
+                Key::Char('t') => Key::F(6),
+                Key::Char('r') => Key::F(3),
+                Key::Char('b') => Key::PageUp,
+                Key::Char('f') => Key::PageDown,
+                other => other,
+            }
+        } else {
+            key
+        };
+        if ch.choosing() {
+            ch.picker_key(key);
+            return;
+        }
+        if let Some(mut m) = ch.menu.take() {
+            let action = m.key(ch, key);
+            let sym = ch.active.clone().unwrap();
+            match action {
+                menu::Action::Nothing => ch.menu = Some(m),
+                menu::Action::Close => (),
+                menu::Action::Service(level) => {
+                    if self.offline || self.demo_time.is_some() || ch.routes.is_empty() {
+                        ch.rooms
+                            .get_mut(&sym)
+                            .unwrap()
+                            .push("当前模式没有可用的 AI 服务".into());
+                    } else {
+                        ch.choose(level)
+                    }
+                }
+                menu::Action::Stock(code) => {
+                    ch.active = Some(code.clone());
+                    ch.scroll = 0;
+                    ch.rooms
+                        .entry(code)
+                        .or_default()
+                        .push("已切换股票，按 Tab 打开菜单".into());
+                }
+                menu::Action::Draft(cmd) => {
+                    let room = ch.rooms.get_mut(&sym).unwrap();
+                    if room.input.empty() {
+                        room.input.insert(cmd);
+                    } else {
+                        room.push("已保留草稿，请先处理当前输入".into());
+                    }
+                }
+                menu::Action::Command(cmd) => {
+                    let room = ch.rooms.get_mut(&sym).unwrap();
+                    let draft = std::mem::take(&mut room.input);
+                    room.input.insert(cmd);
+                    self.chat_key(Key::Enter, KeyModifiers::NONE);
+                    self.conversation.rooms.get_mut(&sym).unwrap().input = draft;
+                }
+            }
+            return;
+        }
+        if matches!(key, Key::F(5) | Key::F(7)) {
+            ch.choose(key == Key::F(7));
+            return;
+        }
         let sym = ch.active.clone().unwrap();
         let room = ch.rooms.get_mut(&sym).unwrap();
+        if ch.job.is_none()
+            && modifiers.is_empty()
+            && (key == Key::Tab && !room.input.command() || key == Key::Enter && room.input.empty())
+        {
+            ch.menu = Some(menu::Menu::new(&self.data));
+            return;
+        }
+        if ch.job.is_none() && modifiers.is_empty() && room.input.menu_key(key) {
+            return;
+        }
         match key {
             Key::Esc => {
                 if room.preview.take().is_some() {
@@ -793,6 +886,14 @@ impl App {
                     .filter(|s| !s.is_empty() && !s.starts_with('/'))
                 {
                     question = text.to_owned();
+                }
+                if matches!(question.as_str(), "/acp" | "/models" | "/level") {
+                    if self.offline || self.demo_time.is_some() || ch.routes.is_empty() {
+                        room.push("当前没有可用服务".into());
+                        return;
+                    }
+                    ch.choose(question == "/level");
+                    return;
                 }
                 if question == "/refresh" {
                     if self.paused || self.tab != 0 {
@@ -1068,6 +1169,34 @@ impl App {
                             && result.is_ok()
                             && let Some(key) = &room.selection
                         {
+                            if !self.offline
+                                && !ch
+                                    .routes
+                                    .iter()
+                                    .any(|r| (0..ROLES.len()).any(|i| r.binding(&sym, i) == *key))
+                                && let Ok(v) = serde_json::from_str::<V>(key)
+                                && v[6] == "service"
+                                && let (Some(name), Some(model), Some(level)) =
+                                    (v[7].as_str(), v[3].as_str(), v[4].as_str())
+                                && matches!(name, "codex" | "agy" | "opencode" | "codex-acp")
+                                && !model.is_empty()
+                                && [model, level].iter().all(|s| {
+                                    s.len() <= 180
+                                        && *s != "?"
+                                        && s.bytes().all(|c| c.is_ascii_graphic())
+                                })
+                                && let Some(base) = ch
+                                    .routes
+                                    .iter()
+                                    .find(|r| r.provider() == v[2])
+                                    .or_else(|| ch.routes.first())
+                            {
+                                let restored = base.service(name, model, level);
+                                if (0..ROLES.len()).any(|role| restored.binding(&sym, role) == *key)
+                                {
+                                    ch.routes.push(restored);
+                                }
+                            }
                             let found = ch.routes.iter().enumerate().find_map(|(i, r)| {
                                 (0..ROLES.len())
                                     .find(|&role| r.binding(&sym, role) == *key)
@@ -1077,7 +1206,7 @@ impl App {
                                 ch.model = model;
                                 ch.role = role;
                             } else {
-                                room.push("原模型配置已变化，发送前请核对 F4 模型".into());
+                                room.push("原模型配置已变化，发送前请核对 /models".into());
                             }
                         }
                         room.push(result.unwrap_or("会话文件不可用或与标的不匹配").into());
@@ -1158,7 +1287,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/data 资料 · /refresh 补齐 · /compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/acp 服务与模型 · /level 深度 · /data 资料 · /refresh 补齐 · /compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · /role 角色 · /model 轮换 · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {
