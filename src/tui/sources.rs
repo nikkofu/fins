@@ -46,6 +46,9 @@ pub(super) fn intraday(d: &V, q: &V, t: Time) -> bool {
 
 pub(super) fn validity(snapshot: &V, row: &V, t: Time) -> (Color, &'static str) {
     let extra = row["bridge"].is_string() || row["fast_source"].is_string();
+    if row["daily_only"] == true {
+        return (GOLD, "历史日线收盘价，非实时行情");
+    }
     if row["conflict"] == true {
         return (RED, "同一秒报价不一致，暂停该股提醒");
     }

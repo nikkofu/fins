@@ -13,6 +13,10 @@ pub(super) struct Bridge {
     pub dirty: bool,
 }
 impl Bridge {
+    pub fn retry(&mut self, sym: &str) {
+        self.cache.remove(sym);
+        self.dirty = true;
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -24,12 +28,17 @@ impl Bridge {
     fn overlay(&mut self, data: &mut V, pool: &[String]) {
         self.restore(data);
         let published = rows(&data["quotes"]["item"]);
-        let missing = |s: &str| !published.iter().any(|q| q["thscode"] == s);
+        let usable = |q: &V| {
+            q["last_price"].as_f64().is_some_and(|p| p > 0.)
+                || data["plan"]["quote_state"] == "awaiting_open"
+        };
+        let missing = |s: &str| !published.iter().any(|q| q["thscode"] == s && usable(q));
         self.cache.retain(|s, _| pool.contains(s) && missing(s));
-        if pool
-            .iter()
-            .map(String::as_str)
-            .eq(published.iter().filter_map(|q| q["thscode"].as_str()))
+        if published.iter().all(usable)
+            && pool
+                .iter()
+                .map(String::as_str)
+                .eq(published.iter().filter_map(|q| q["thscode"].as_str()))
         {
             return;
         }
@@ -38,7 +47,7 @@ impl Bridge {
             .map(|s| {
                 published
                     .iter()
-                    .find(|q| q["thscode"] == *s)
+                    .find(|q| q["thscode"] == *s && usable(q))
                     .cloned()
                     .or_else(|| self.cache.get(s).map(|(q, _)| q.clone()))
                     .unwrap_or_else(|| json!({"thscode":s,"bridge":"待取价"}))
@@ -59,7 +68,7 @@ impl Bridge {
             self.overlay(data, &c.symbols);
         }
     }
-    pub fn poll(&mut self, data: &mut V, paused: bool) {
+    pub fn poll(&mut self, data: &mut V, paused: bool, rich: bool) {
         if self.dirty {
             self.sync(data);
         }
@@ -76,6 +85,13 @@ impl Bridge {
                 900
             } else {
                 60
+            };
+            let row = if let Some((old, _)) = self.cache.get(sym)
+                && old["asof"].as_i64() > row["asof"].as_i64()
+            {
+                old.clone()
+            } else {
+                row
             };
             self.cache
                 .insert(sym.clone(), (row, Instant::now() + Wait::from_secs(delay)));
@@ -102,6 +118,25 @@ impl Bridge {
         self.pending = Some((sym.clone(), rx));
         self.next = Some(Instant::now() + Wait::from_secs(2));
         thread::spawn(move || {
+            // Prefer a timestamped, complete single-source row outside live hours.
+            if rich
+                && config().is_ok_and(|c| c.symbols.contains(&sym))
+                && let Ok(items) = fast::fetch_batch(vec![sym.clone()])
+                && let Some(mut q) = items.into_iter().find(|q| {
+                    q["thscode"] == sym
+                        && stamp(&q["asof"]).is_some_and(|at| {
+                            at <= now()
+                                && (date(at) == date(now())
+                                    || (now().hour() * 100 + now().minute() < 930
+                                        && at.hour() >= 15
+                                        && now() - at < Duration::days(14)))
+                        })
+                })
+            {
+                q["bridge"] = json!("独立报价");
+                let _ = tx.send(q);
+                return;
+            }
             let q = market_api::watch_snapshot(&sym)
                 .and_then(|v| validated(&sym, &v, now()))
                 .unwrap_or_else(|e| json!({"thscode":sym,"bridge":e.message()}));

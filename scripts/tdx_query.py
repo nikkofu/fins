@@ -11,6 +11,7 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tdx_bridge import SH
+import stock_profile
 
 
 def bars(data, day, daily):
@@ -31,7 +32,7 @@ def bars(data, day, daily):
         if result and ms <= result[-1][0]:
             raise ValueError()
         result.append([ms, o, h, low, c, v])
-    if len(result) > (300 if daily else 240):
+    if len(result) > (301 if daily else 240):
         raise ValueError()
     return result
 
@@ -168,17 +169,54 @@ def study(tqs,code):
     return study_days(minutes,dates,flows,now)
 
 
+def completed_daily(history, now):
+    # Exclude the current provisional daily candle, including pre-open zero-volume placeholders.
+    cutoff=now.date() if now.time()>=dt.time(15,1) else now.date()-dt.timedelta(days=1)
+    return bars(history,cutoff.strftime("%Y%m%d"),True)[-300:]
+
+
+def profile(tqs,code,day):
+    now=dt.datetime.now(SH)
+    parts={}
+    def attempt(key,fn):
+        try:
+            result=fn()
+            if result:
+                parts[key]=result
+        except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError):
+            pass
+    history=tqs._clean(tqs._tdx().get_his_dats(code,"","","1d","none",301))
+    attempt("day",lambda:completed_daily(history,now))
+    minutes=tqs._clean(tqs._tdx().get_his_dats(code,"","","1m","none",5520))
+    if now.time()<dt.time(9,30) and isinstance(minutes,dict):
+        dates=minutes.get("Value",minutes).get("Date",[])
+        day=max((str(d) for d in dates if str(d)<day),default=day)
+    attempt("minute",lambda:bars(minutes,day,False))
+    attempt("groups",lambda:query("groups",code,day))
+    attempt("dated",lambda:dated_flows(tqs.get_exday_data(code,26),history,now))
+    attempt("study",lambda:study_days(minutes,tqs.get_trading_dates(code[-2:],
+        (now.date()-dt.timedelta(days=75)).strftime("%Y%m%d"),day),parts.get("dated",[]),now))
+    if "dated" in parts:
+        parts["dated"]=parts["dated"][:20]
+    attempt("ticks",lambda:query("ticks",code,day))
+    parts["tick_day"]=day
+    attempt("flows",lambda:query("flows",code,day))
+    return parts
+
+
 def query(kind, code, day):
     sys.path.insert(0, os.getcwd())
     from tdxaidata import tqs
+    if kind=="profile":
+        return profile(tqs,code,day)
     if kind=="study":
         return study(tqs,code)
     if kind in ("day", "minute"):
         daily = kind == "day"
         # The public tabular helper omits Date and Time without pandas.
         data = tqs._clean(tqs._tdx().get_his_dats(code, "", "", "1d" if daily else "1m",
-                                                  "none", 300 if daily else 240))
-        return bars(data, day, daily)
+                                                  "none", 301 if daily else 240))
+        return completed_daily(data,dt.datetime.now(SH)) if daily else bars(data,day,False)
     if kind == "dated":
         records = tqs.get_exday_data(code, 21)
         history = tqs._clean(tqs._tdx().get_his_dats(code, "", "", "1d", "none", 21))
@@ -194,21 +232,36 @@ def query(kind, code, day):
 
 
 def run(kind, code):
-    if kind not in ("day","minute","ticks","groups","flows","dated","study") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
+    if kind not in ("day","minute","ticks","groups","flows","dated","study","profile") or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code):
         raise ValueError()
     if code not in tomllib.loads(Path('fins.toml').read_text())["symbols"]:
         raise ValueError()
     from tdx_bridge import private_sdk
-    day = dt.datetime.now(SH).strftime("%Y%m%d")
+    started=dt.datetime.now(SH)
+    day=started.strftime("%Y%m%d")
+    if kind!="profile":
+        value=stock_profile.cached(code,kind,started)
+        if value:
+            if kind=="ticks":
+                doc=stock_profile.read(code)
+                tick_day=doc.get("tick_day",doc["updated"]["ticks"][:10].replace("-",""))
+                value=[row+[tick_day] for row in value]
+            print(json.dumps(value,ensure_ascii=False,allow_nan=False))
+            return
     with private_sdk() as folder:
         subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "worker", kind, code, day],
                        cwd=folder, env={"HOME":folder,"TMPDIR":folder,"PATH":"/usr/bin:/bin"},
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=30 if kind=="study" else 14, check=True)
+                       timeout=45 if kind=="profile" else 30 if kind=="study" else 14, check=True)
         p=Path(folder)/'result.json'
-        if p.is_symlink() or p.stat().st_size > (524288 if kind=="study" else 131072):
+        if p.is_symlink() or p.stat().st_size > (1048576 if kind=="profile" else 524288 if kind=="study" else 131072):
             raise ValueError()
-        print(p.read_text())
+        if kind=="profile":
+            print(json.dumps(stock_profile.store(code,json.loads(p.read_text()),started)))
+        elif kind=="ticks":
+            print(json.dumps([row+[day] for row in json.loads(p.read_text())]))
+        else:
+            print(p.read_text())
 
 
 if __name__ == "__main__":

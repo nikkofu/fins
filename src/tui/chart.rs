@@ -854,6 +854,11 @@ fn momentum_and_bands_follow_the_cursor() {
     assert_eq!(overlay_keys(7), vec![0, 1, 2, 3, 4, 5]);
 }
 
+pub(super) fn valid_daily(series: &V, t: Time) -> bool {
+    candles(series).is_some_and(|bars| {
+        bars.len() <= 300 && bars.last().is_some_and(|b| b.day <= t.date_naive())
+    })
+}
 pub(super) fn signals(series: &V) -> V {
     let Some(bars) = candles(series) else {
         return V::Null;

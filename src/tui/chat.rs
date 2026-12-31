@@ -312,6 +312,8 @@ fn context(d: &V, sym: &str, mode: &str) -> V {
     let mut quote = json!({});
     for key in [
         "asof",
+        "name",
+        "daily_only",
         "open_price",
         "last_price",
         "high_price",
@@ -339,10 +341,15 @@ fn context(d: &V, sym: &str, mode: &str) -> V {
     }
     let original = rows(&d["plan"]["rules"]["symbols"]);
     let included = (!original.is_empty()).then(|| original.iter().any(|x| x == sym));
+    let mode = if q["daily_only"] == true {
+        "历史日线收盘，仅供回看，不代表实时报价"
+    } else {
+        mode
+    };
     json!({"symbol":sym,"mode":mode,"included_in_plan_screen":included,"checked":now().to_rfc3339(),"captured":d["captured"],"due":d["due"],
- "phase":d["plan"]["phase"],"quote":quote,"confirmed":d["plan"]["confirmed"],"next":d["plan"]["next"],
+ "phase":d["plan"]["phase"],"quote":quote,"confirmed":if included==Some(false){V::Bool(false)}else{d["plan"]["confirmed"].clone()},"next":d["plan"]["next"],
  "tracking":rows(&d["tracking"]).iter().find(|r|r["symbol"]==sym),
- "notes":d["notes"][sym],"reasons":d["plan"]["reasons"],
+ "minute_history":d["profiles"][sym]["minute_summary"],"groups":rows(&d["profiles"][sym]["groups"]).iter().take(15).collect::<Vec<_>>(),"notes":d["notes"][sym],"reasons":d["plan"]["reasons"],
  "screen":select("screens"),"plan":select("plans"),"indicators":chart::signals(&d["bars"][sym]),
  "daily_source":d["dailySources"][sym]["label"],"daily_ms_ohlcv":&bars[bars.len().saturating_sub(12)..],
  "market":{"up":b["up"],"down":b["down"],"flat":b["flat"],"asof":b["timestamp"]},
@@ -597,7 +604,7 @@ impl App {
         if room.lines.is_empty() {
             room.push("可以问我，这只股票为什么涨跌？哪些价位和风险值得留意？".into());
             room.push(
-                "输入 / 查看功能   /quote 查行情   /valuation 查估值   /stock 切换股票".into(),
+                "输入问题按 Enter 发送   /data 资料  /refresh 补齐  /quote 查行情   /valuation 查估值   /stock 切换股票".into(),
             );
             room.push(
                 "普通提问最多调用 2 次 AI。用 /team 邀请多位研究员分析，最多调用 4 次。".into(),
@@ -636,7 +643,33 @@ impl App {
                     && !modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
             {
                 ch.scroll = 0;
-                let question = room.input.take().trim().to_owned();
+                let mut question = room.input.take().trim().to_owned();
+                if let Some(text) = question
+                    .strip_prefix("/send ")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('/'))
+                {
+                    question = text.to_owned();
+                }
+                if question == "/refresh" {
+                    if self.paused || self.tab != 0 {
+                        room.push("先返回行情页并恢复刷新，再输入 /refresh".into());
+                        return;
+                    }
+                    if self.offline || self.demo_time.is_some() {
+                        room.push("离线模式无法更新".into());
+                        return;
+                    }
+                    self.profiles.request(sym.clone());
+                    self.bridge.retry(&sym);
+                    room.push("正在检查本股行情与历史资料，输入 /data 查看进度".into());
+                    return;
+                }
+                if question == "/data" {
+                    let status = profile::summary(&self.data, &sym);
+                    room.push(status);
+                    return;
+                }
                 if question != "/send" && question != "/cancel" && question != "/tools" {
                     room.preview = None;
                 }
@@ -718,7 +751,21 @@ impl App {
                 }
                 if question == "/send" {
                     let Some(preview) = room.preview.take() else {
-                        room.push("暂无待发送的内容，请重新预览".into());
+                        if self.tdx.study_preview().is_some() {
+                            self.suggest_study();
+                            return;
+                        }
+                        if self.chart.is_some() && self.minute.active() && self.minute.review {
+                            self.suggest_analysis();
+                            return;
+                        }
+                        if let Some(draft) = room.pending.take() {
+                            room.input.insert(&draft);
+                            room.push("已找回未发送的问题，按 Enter 发送。".into());
+                        } else {
+                            room.input.insert("请结合最新可用报价、日 K 技术指标和行业背景，分析这只股票的走势、关键价位与风险。请先标明数据时间。");
+                            room.push("已准备本股分析问题。可编辑，按 Enter 发送。".into());
+                        }
                         return;
                     };
                     if local
@@ -844,14 +891,17 @@ impl App {
                     &self.data,
                     &sym,
                     if has_quote && supplemental {
-                        "这只股票有单独查询的报价，请核对时间。次日计划尚未分析它"
+                        "本股独立查询，请核对报价日期和是否参加原计划"
                     } else if has_quote {
                         mode
                     } else {
                         "暂无本股报价，仅参考此次查询返回的时间和数据"
                     },
                 );
-                if let Some(source) = current.and_then(|q| q["fast_source"].as_str()) {
+                if let Some(source) = current
+                    .filter(|q| q["daily_only"] != true)
+                    .and_then(|q| q["fast_source"].as_str())
+                {
                     ctx["mode"] =
                         json!(format!("{}独立行情，核对报价时间，非收盘确认数据", source));
                 }
@@ -963,7 +1013,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/data 资料 · /refresh 补齐 · /compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · F3 /role · F4 /model · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {

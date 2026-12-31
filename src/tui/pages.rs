@@ -241,6 +241,11 @@ impl App {
                         let time = stamp(&q["asof"])
                             .map(|at| at.format("%m-%d %H:%M:%S").to_string())
                             .unwrap_or_else(|| "—".into());
+                        let time = if q["daily_only"] == true {
+                            format!("{} 收盘", stamp(&q["asof"]).map(date).unwrap_or_default())
+                        } else {
+                            time
+                        };
                         if self.depth {
                             p.detail.extend(watch::depth(q, &time, w));
                             continue;
@@ -287,8 +292,11 @@ impl App {
                                     watch::percent(&q["amplitude_pct"])
                                 ));
                             }
+                            p.detail.push(format!("行情来源 · {source} · 仅供观察"));
+                        }
+                        if d["profiles"][&s].is_object() || d["loading"][&s].is_string() {
                             p.detail
-                                .push(format!("行情来源 · {source} · 仅用于盘中观察"));
+                                .extend(profile::summary(d, &s).lines().map(str::to_owned));
                         }
                         p.detail.extend(self.market_evidence(q, w));
                         if q["name"].is_string() {

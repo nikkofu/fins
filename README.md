@@ -41,6 +41,7 @@ cargo build --release --locked
 |浏览合成样本，不接触本机数据| `./start.sh tui --demo` |
 |[免费盯盘和异动提醒](docs/alerts.md)| `./start.sh tui --fast`，按 d 看五档盘口，按 p 对比自选，按 g 准备 AI 提问 |
 |[通达信分笔、历史日线和所属板块](docs/alerts.md#通达信分笔日线和板块)| `./start.sh tdx`，选股后按 Shift+T，Tab 切换 |
+|补齐新股资料| 通达信模式按 n 添加后自动补查，@ 打开 Chat，/data 查看进度，/refresh 手动重查 |
 |多日开盘突破回测| `./start.sh tdx`，行情列表按 Shift+V，PgDn 翻阅，g 预览 AI 复核 |
 |开盘区间回放| 1 分钟图按 Shift+R，左右键回看，g 预览 AI 复核 |
 |分时图和分钟 K 线| 行情页 Enter 后用 [ ] 切换，覆盖 1、5、15、30、60 分钟 |

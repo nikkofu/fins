@@ -38,7 +38,7 @@ fn parse_line(raw: &str, codes: &[String]) -> Option<V> {
     fields::extend(&mut row, &parts);
     Some(row)
 }
-fn fetch_batch(codes: Vec<String>) -> Batch {
+pub(super) fn fetch_batch(codes: Vec<String>) -> Batch {
     let ids = codes.iter().filter_map(|s| ticker(s)).collect::<Vec<_>>();
     if ids.is_empty() || ids.len() > 20 {
         return Err("自选代码无效");

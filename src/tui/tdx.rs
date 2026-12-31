@@ -18,6 +18,9 @@ pub(super) fn query(symbol: &str, kind: &str) -> Reply {
         return Err("通达信查询失败，请稍后再试");
     }
     let data: V = serde_json::from_slice(&out.stdout).map_err(|_| "未取得有效数据")?;
+    if kind == "profile" && data.is_object() {
+        return Ok(data);
+    }
     if rows(&data).is_empty() {
         return Err("暂无可用记录");
     }
@@ -106,7 +109,13 @@ impl Detail {
                     "日资金",
                     "开盘突破回测"
                 ][self.kind],
-                if self.kind == 3 {
+                if self.kind == 0 {
+                    self.cache[0]
+                        .as_ref()
+                        .and_then(|(v, _)| v.as_ref().ok())
+                        .and_then(|data| data[0][3].as_str())
+                        .unwrap_or("查询中")
+                } else if self.kind == 3 {
                     "日期未确认"
                 } else if self.kind == 4 {
                     "单位 · 万元"

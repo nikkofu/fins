@@ -107,7 +107,7 @@ print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"moc
                 see(b"/quote\r","已获取行情 · 最新价 7")
                 see(b"\x1b[A\r","CROSS_OK")
                 see(b"/stock 601398\r","FINS  /  601398.SH")
-                see(b"first\r","Ctrl+C 取消")
+                see(b"/send first\r","Ctrl+C 取消")
                 see(None,"RESEARCH_OK")
                 see(b"/tools\r","工具详情已折叠")
                 see(b"/tools\r","↳ /history")

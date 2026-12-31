@@ -67,7 +67,7 @@ echo '{"type":"text","part":{"sessionID":"ses_Example123456789","text":"STUDY_OK
                 check('g', '多日研究预览')
                 self.assertFalse((base/'calls').exists())
                 check('/send\r','STUDY_OK')
-                check('/send\r','暂无待发送的内容')
+                check('/send\r','多日研究预览')
                 self.assertEqual((base/'calls').read_text().splitlines(),['called'])
             finally:
                 proc.kill()

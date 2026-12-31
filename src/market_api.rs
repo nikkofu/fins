@@ -121,6 +121,17 @@ pub(super) fn watch_snapshot(symbol: &str) -> Response {
     }
     interactive_request(&format!("a-share/prices/snapshot?thscodes={symbol}"))
 }
+pub(super) fn watch_history(symbol: &str) -> Response {
+    if !valid_symbol(symbol) || !config().is_ok_and(|c| c.symbols.iter().any(|s| s == symbol)) {
+        return Err(Issue::Permission);
+    }
+    let t = now();
+    let end = t.timestamp_millis();
+    let start = (t - Duration::days(400)).timestamp_millis();
+    interactive_request(&format!(
+        "a-share/prices/historical?thscode={symbol}&interval=1d&start={start}&end={end}&adjust=none"
+    ))
+}
 pub(super) fn sector_map(codes: &[String]) -> Response {
     if codes.is_empty() || !config().is_ok_and(|c| c.symbols == codes) {
         return Err(Issue::Permission);

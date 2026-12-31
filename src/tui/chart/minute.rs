@@ -180,10 +180,14 @@ fn tdx_points(code: &str, t: Time) -> Reply {
     for v in rows(&data) {
         let at = stamp(&v[0]).ok_or("分钟时间未知")?;
         let end = minute(at);
-        if date(at) != date(t)
+        let prior = at.date_naive() < t.date_naive();
+        if at.date_naive() > t.date_naive()
+            || prior && (minute(t) >= 570 || (t - at).num_days() > 14)
             || session_start(end).is_none()
-            || end > minute(t) + 1
-            || points.last().is_some_and(|p: &Point| p.end >= end)
+            || !prior && end > minute(t) + 1
+            || points
+                .last()
+                .is_some_and(|p: &Point| p.end >= end || p.bar.day != at.date_naive())
         {
             return Err("分钟时间异常");
         }
@@ -199,7 +203,7 @@ fn tdx_points(code: &str, t: Time) -> Reply {
         points.push(Point {
             end,
             bar,
-            provisional: end > minute(t),
+            provisional: !prior && end > minute(t),
         });
     }
     Ok(points)
@@ -319,10 +323,9 @@ impl View {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Ok(Ok(points)) => {
                     let old = self.entries.get(k).and_then(|(v, _)| v.last());
-                    if points
-                        .last()
-                        .is_none_or(|x| old.is_some_and(|prev| x.end < prev.end))
-                    {
+                    if points.last().is_none_or(|x| {
+                        old.is_some_and(|prev| (x.bar.day, x.end) < (prev.bar.day, prev.end))
+                    }) {
                         self.errors.insert(*k, ("数据早于上次更新", Instant::now()));
                     } else {
                         self.entries.insert(*k, (points, *slot));
@@ -419,7 +422,12 @@ impl View {
             .entries
             .get(&1)
             .ok_or("需要完整的 1 分钟 K 线，按 [ ] 切到 1 分钟图".to_string())?;
-        let cutoff = self.pin.unwrap_or_else(|| minute(t)).min(minute(t));
+        let end = if data.last().is_some_and(|p| p.bar.day < t.date_naive()) {
+            900
+        } else {
+            minute(t)
+        };
+        let cutoff = self.pin.unwrap_or(end).min(end);
         let caution = if self.errors.contains_key(&1) {
             " · 刷新失败，仅回看缓存"
         } else {
@@ -462,7 +470,11 @@ impl View {
             TEAL,
             format!(
                 " FINS / {title}   {}   {source}   {}",
-                self.symbol, self.day
+                self.symbol,
+                pts.last()
+                    .filter(|p| p.bar.day < t.date_naive())
+                    .map(|p| format!("历史 {}", p.bar.day))
+                    .unwrap_or_else(|| self.day.clone())
             ),
         )];
         let help = if w >= 46 {

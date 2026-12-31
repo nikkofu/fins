@@ -24,6 +24,7 @@ pub(crate) use history::active_window;
 mod layout;
 mod overview;
 mod pages;
+mod profile;
 mod radar;
 mod sectors;
 mod showcase;
@@ -317,6 +318,7 @@ struct App {
     sectors: sectors::Sectors,
     radar: radar::Radar,
     fast: fast::Fast,
+    profiles: profile::Profiles,
     bridge: bridge::Bridge,
     quick_add: watch::QuickAdd,
     depth: bool,
@@ -398,6 +400,7 @@ impl App {
         self.load_screen();
         if !self.offline && self.tab == 0 {
             self.bridge.sync(&mut self.data);
+            self.profiles.apply(&mut self.data);
         }
         if self.sources.is_some() {
             self.reload_flows();
@@ -586,10 +589,23 @@ pub fn launch(mode: &str) -> Result<()> {
                 app.fast.restore(&mut app.data);
             }
             let streaming = tdx || (app.radar.engine.rules.stream && !app.radar.engine.invalid);
+            let changed = app.bridge.dirty || app.bridge.busy();
             app.bridge.poll(
                 &mut app.data,
-                app.paused || app.tab != 0 || app.fast.enabled || streaming,
+                app.paused
+                    || app.tab != 0
+                    || ((app.fast.enabled || streaming)
+                        && session::trading(now())
+                        && now().hour() < 15),
+                app.fast.enabled || app.tdx.enabled,
             );
+            let updated =
+                app.profiles
+                    .poll(&mut app.data, app.tdx.enabled, !app.paused && app.tab == 0);
+            if changed || updated {
+                app.profiles.apply(&mut app.data);
+            }
+
             if !app.paused && app.tab == 0 {
                 app.fast.poll(&mut app.data, now(), streaming);
             }
@@ -632,7 +648,9 @@ pub fn launch(mode: &str) -> Result<()> {
                 || app.tdx.busy()
                 || app.sectors.open && app.sectors.busy()
                 || app.chart.is_some() && app.minute.busy() && !app.paused
-                || (app.bridge.busy() || app.fast.active()) && !app.paused && app.tab == 0
+                || (app.profiles.busy() || app.bridge.busy() || app.fast.active())
+                    && !app.paused
+                    && app.tab == 0
             {
                 Wait::from_millis(100)
             } else if app.paused {
