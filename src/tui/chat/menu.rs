@@ -134,6 +134,7 @@ impl Menu {
                     ("恢复对话", "确认后读取上次保存的对话"),
                     ("重新开始", "解除当前模型的会话绑定"),
                     ("本股备注", "查看长期备注"),
+                    ("清空输入历史", "回车确认后清空本股上下键记录，保留对话"),
                 ] {
                     items.push((title.into(), desc.into(), false))
                 }
@@ -281,6 +282,7 @@ impl Menu {
                     Page::Session => match i {
                         0 => Action::Command("/session"),
                         4 => Action::Command("/pin"),
+                        5 => Action::Draft("/forget"),
                         _ => Action::Draft(["", "/save", "/resume", "/reset"][i]),
                     },
                 };

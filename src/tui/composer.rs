@@ -29,6 +29,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/move ", "移动自选"),
     ("/apply", "确认自选变更"),
     ("/cancel", "放弃预览或自选变更"),
+    ("/forget", "清空本股输入历史"),
     ("/save", "保存对话"),
     ("/resume", "恢复对话"),
     ("/reset", "重新开始模型会话"),
@@ -216,10 +217,9 @@ impl Editor {
     pub fn take(&mut self) -> String {
         std::mem::take(self).text
     }
-    fn recall(&mut self, history: &[(String, String)], back: bool) {
-        let questions: Vec<_> = history.iter().rev().filter(|(r, _)| r == "user").collect();
+    fn recall(&mut self, history: &[String], back: bool) {
         if back {
-            if self.recall >= questions.len() {
+            if self.recall >= history.len() {
                 return;
             }
             if self.recall == 0 {
@@ -238,10 +238,10 @@ impl Editor {
         } else {
             return;
         }
-        self.text = questions[self.recall - 1].1.clone();
+        self.text = history[history.len() - self.recall].clone();
         self.pos = self.text.len();
     }
-    pub fn key(&mut self, key: Key, m: KeyModifiers, w: usize, history: &[(String, String)]) {
+    pub fn key(&mut self, key: Key, m: KeyModifiers, w: usize, history: &[String]) {
         let ctrl = m.contains(KeyModifiers::CONTROL);
         if !matches!(key, Key::Up | Key::Down) {
             self.goal = None
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn grapheme_cursor_and_recall() {
         let mut e = Editor::default();
-        let h = vec![("user".into(), "旧问题".into())];
+        let h = vec!["旧问题".into()];
         e.insert("中👩‍💻e\u{301}");
         e.key(Key::Left, KeyModifiers::NONE, 12, &h);
         e.key(Key::Backspace, KeyModifiers::NONE, 12, &h);

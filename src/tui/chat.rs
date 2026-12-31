@@ -3,6 +3,7 @@ mod compare;
 pub(super) mod markdown;
 mod menu;
 mod picker;
+mod recall;
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -39,6 +40,8 @@ struct Room {
     preview: Option<compare::Preview>,
     edit: Option<watch::Edit>,
     pending: Option<String>,
+    questions: Option<Vec<String>>,
+    questions_read_failed: bool,
     history: Vec<(String, String)>,
     memory: String,
     selection: Option<String>,
@@ -1218,6 +1221,10 @@ impl App {
                 }
                 match question.as_str() {
                     "" => return,
+                    "/forget" if !demo => {
+                        room.forget(&sym);
+                        return;
+                    }
                     "/save" | "/resume" if !demo => {
                         if question == "/save" {
                             room.selection =
@@ -1468,6 +1475,7 @@ impl App {
                         },
                         route.0
                     ));
+                    room.remember(&sym, &question);
                     room.history.push(("user".into(), question.clone()));
                     if room.history.len() > 95 {
                         room.history.drain(..2);
@@ -1491,9 +1499,21 @@ impl App {
                 ch.started = Some(Instant::now());
                 ch.job = Some((sym, rx, flag));
             }
-            _ => room
-                .input
-                .key(key, modifiers, ch.width.max(1), &room.history),
+            _ => {
+                if self.demo_time.is_none()
+                    && (matches!(key, Key::Up | Key::Down)
+                        || modifiers.contains(KeyModifiers::CONTROL)
+                            && matches!(key, Key::Char('p' | 'n')))
+                {
+                    room.load_questions(&sym);
+                }
+                room.input.key(
+                    key,
+                    modifiers,
+                    ch.width.max(1),
+                    room.questions.as_deref().unwrap_or_default(),
+                );
+            }
         }
     }
 }
