@@ -30,6 +30,16 @@ class Chat(unittest.TestCase):
             mock.write_text("""#!/bin/sh
 test -z "$FUYAO_API_KEY" || exit 1
 case "$*" in
+ *"LIVE_PROGRESS"*)
+   echo '{"type":"step_start","part":{}}'
+   sleep 0.35
+   echo '{"type":"reasoning","part":{"text":"PRIVATE","summary":"核对开盘价格与成交量"}}'
+   sleep 0.45
+   echo '{"type":"tool_use","part":{"callID":"call1","tool":"history","state":{"status":"running","input":{"private":"PRIVATE"}}}}'
+   sleep 0.45
+   echo '{"type":"tool_use","part":{"callID":"call1","tool":"history","state":{"status":"completed","output":"PRIVATE"}}}'
+   sleep 0.45
+   msg=LIVE_DONE;;
  *300188.SZ*crosscheck*|*crosscheck*300188.SZ*) case "$*" in *601398.SH*|*--session*) exit 1;; *) msg=CROSS_OK;; esac;;
  *compared*000002.SZ*|*000002.SZ*compared*) case "$*" in *testnote*|*--session*|*REMEMBERED*) exit 1;; *) msg=COMPARE_OK;; esac;;
  *000002.SZ*) exit 1;;
@@ -133,6 +143,13 @@ print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"moc
                 see(b"\x1b","q 退出")
                 see(b"j\r","日 K")
                 see(b"@","FINS  /  000002.SZ")
+                see(b"LIVE_PROGRESS\r","模型已开始处理")
+                see(None,"核对开盘价格与成交量")
+                see(None,"正在调用 · 历史行情")
+                see(None,"已完成 · 历史行情")
+                see(None,"LIVE_DONE")
+                see(b"LIVE_PROGRESS\r","模型已开始处理")
+                see(b"\x03","已取消")
                 self.assertFalse(list(state.glob("*agents*")))
             finally:
                 proc.kill()

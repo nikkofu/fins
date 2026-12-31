@@ -1,5 +1,7 @@
 use super::*;
 pub(crate) mod health;
+mod progress;
+pub(crate) use progress::Activity;
 use std::{
     collections::BTreeMap as Map,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
@@ -189,6 +191,11 @@ fn validate(s: &Settings) -> Result<()> {
 }
 fn chat_args(r: &Route) -> Vec<String> {
     let mut flags = args(r);
+    if r.provider == "agy"
+        && let Some(i) = flags.iter().position(|s| s == "--output-format")
+    {
+        flags[i + 1] = "stream-json".into();
+    }
     if r.provider == "opencode" {
         flags.retain(|v| v != "--standalone");
         flags.push("--archived".into());
@@ -398,12 +405,20 @@ impl ChatRoute {
         prompt: &str,
         cancel: &std::sync::atomic::AtomicBool,
         session: &mut Option<String>,
+        progress: impl Fn(Activity),
     ) -> Result<provider::Reply> {
-        invoke_with("stock-chat", &self.1, prompt, Some(cancel), Some(session))
+        invoke_with(
+            "stock-chat",
+            &self.1,
+            prompt,
+            Some(cancel),
+            Some(session),
+            Some(&progress),
+        )
     }
 }
 fn invoke(role: &str, r: &Route, evidence: &str) -> Result<provider::Reply> {
-    invoke_with(role, r, evidence, None, None)
+    invoke_with(role, r, evidence, None, None, None)
 }
 fn invoke_with(
     role: &str,
@@ -411,6 +426,7 @@ fn invoke_with(
     evidence: &str,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     mut session: Option<&mut Option<String>>,
+    progress: Option<&dyn Fn(Activity)>,
 ) -> Result<provider::Reply> {
     let dir = env::temp_dir().join(format!(
         "fins-{}-{}-{}",
@@ -461,6 +477,11 @@ fn invoke_with(
             .stderr(fs::File::create(dir.join("diagnostic"))?);
         let output = dir.join("events");
         cmd.stdout(fs::File::create(&output)?);
+        let mut live = if progress.is_some() {
+            Some((fs::File::open(&output)?, progress::Tail::default()))
+        } else {
+            None
+        };
         let mut child = if r.provider == "codex" {
             let input = dir.join("input");
             fs::write(&input, prompt)?;
@@ -476,11 +497,25 @@ fn invoke_with(
                 sampled = Some(start.elapsed().as_secs());
                 records::sample_cli(child.id());
             }
+            if let (Some(callback), Some((reader, tail))) = (progress, live.as_mut())
+                && let Some(activity) = tail.read(&r.provider, reader)
+            {
+                callback(activity)
+            }
             let diag = dir.join("diagnostic");
             let answer = dir.join("answer.txt");
             if let Some(status) = child.try_wait()? {
                 let raw = provider::read_limited(&output, provider::MAX_EVENTS)?;
                 let diagnostics = provider::read_limited(&diag, provider::MAX_ERROR)?;
+                let raw = if progress.is_some() && r.provider == "agy" {
+                    match progress::agy_receipt(&raw) {
+                        Ok(receipt) => receipt,
+                        Err(_) if !status.success() => String::new(),
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    raw
+                };
                 let message = if r.provider == "codex" && answer.is_file() {
                     Some(provider::read_limited(&answer, provider::MAX_ANSWER)?)
                 } else {
@@ -524,7 +559,11 @@ fn invoke_with(
                 }
                 .into());
             }
-            thread::sleep(std::time::Duration::from_millis(200))
+            thread::sleep(std::time::Duration::from_millis(if progress.is_some() {
+                100
+            } else {
+                200
+            }))
         }
     })();
     let _ = fs::remove_dir_all(dir);

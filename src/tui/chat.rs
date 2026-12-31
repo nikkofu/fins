@@ -25,6 +25,8 @@ const ROLES: [(&str, &str); 4] = [
     ),
 ];
 enum Event {
+    Progress(agents::Activity),
+    Stage(String, String),
     Line(String),
     Answer(String, String, Option<String>),
     Data(V),
@@ -121,6 +123,8 @@ pub(super) struct Chat {
     width: usize,
     started: Option<Instant>,
     stage: String,
+    activity: agents::Activity,
+    description: String,
     details: bool,
     job: Option<(String, mpsc::Receiver<Event>, Arc<AtomicBool>)>,
 }
@@ -147,12 +151,25 @@ impl Chat {
         loop {
             match receiver.try_recv() {
                 Ok(_) if cancel.load(Ordering::Relaxed) => (),
-                Ok(Event::Line(line)) => {
-                    if line.starts_with("正在") {
-                        self.stage = line.clone();
+                Ok(Event::Progress(mut activity)) => {
+                    if activity.tool.is_empty() && self.activity.tool.starts_with("✓ Fins") {
+                        activity.tool = self.activity.tool.clone();
                     }
-                    room.push(line);
+                    self.activity = activity;
                 }
+                Ok(Event::Stage(stage, description)) => {
+                    self.stage = stage;
+                    self.activity = agents::Activity {
+                        tool: if self.activity.tool.starts_with("✓ Fins") {
+                            self.activity.tool.clone()
+                        } else {
+                            String::new()
+                        },
+                        ..Default::default()
+                    };
+                    self.description = description;
+                }
+                Ok(Event::Line(line)) => room.push(line),
                 Ok(Event::Data(value)) => {
                     let quote = value["tool"] == "get_a_share_prices_snapshot";
                     let key = if quote { "quote" } else { "valuation" };
@@ -187,6 +204,8 @@ impl Chat {
                         room.push(format!("╰─ 本轮结束 · {:.1} 秒", t.elapsed().as_secs_f32()));
                     }
                     self.job = None;
+                    self.activity = agents::Activity::default();
+                    self.description.clear();
                     break;
                 }
             }
@@ -257,32 +276,37 @@ impl Chat {
         if h >= 17 {
             out.push(vec![]);
         }
-        let available = h.saturating_sub(out.len() + 3 + input.len());
+        let status = if let Some((symbol, _, cancel)) = &self.job {
+            let job_here = symbol == sym;
+            let running = !cancel.load(Ordering::Relaxed);
+            let room_for_status = h.saturating_sub(out.len() + input.len() + 2).max(1);
+            let mut activity = self.activity.clone();
+            if activity.text.is_empty() {
+                activity.text = self.description.clone();
+            }
+            live_rows(
+                &activity,
+                &self.stage,
+                symbol,
+                self.started.map(|v| v.elapsed()).unwrap_or_default(),
+                (w, room_for_status),
+                job_here && running,
+                running,
+            )
+        } else if self.scroll > 0 {
+            vec![vec![(
+                DIM,
+                format!(" ↑ 回看中 · 距底部 {} 行   PgDn 返回", self.scroll),
+            )]]
+        } else {
+            vec![vec![(DIM, format!(" {hint}"))]]
+        };
+        let available = h.saturating_sub(out.len() + status.len() + 2 + input.len());
         self.scroll = self.scroll.min(lines.len().saturating_sub(available));
         let end = lines.len() - self.scroll;
         out.extend(lines.drain(end.saturating_sub(available)..end));
-        out.resize(h - 3 - input.len(), vec![]);
-        let status = if let Some((symbol, _, cancel)) = &self.job {
-            let elapsed = self.started.map(|v| v.elapsed()).unwrap_or_default();
-            let dots = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-            let stage = if cancel.load(Ordering::Relaxed) {
-                "正在取消"
-            } else {
-                &self.stage
-            };
-            format!(
-                " {}  {} · {} · {:.1}s   Ctrl+C 取消",
-                dots[(elapsed.as_millis() / 100 % 10) as usize],
-                symbol,
-                stage,
-                elapsed.as_secs_f32()
-            )
-        } else if self.scroll > 0 {
-            format!(" ↑ 回看中 · 距底部 {} 行   PgDn 返回", self.scroll)
-        } else {
-            format!(" {hint}")
-        };
-        out.push(vec![(if self.busy() { GOLD } else { DIM }, status)]);
+        out.resize(h - 2 - status.len() - input.len(), vec![]);
+        out.extend(status);
         out.push(vec![(DIM, "─".repeat(w))]);
         self.caret = Some((x.min(w - 1) as u16, (out.len() + y) as u16));
         out.extend(input);
@@ -295,6 +319,94 @@ impl Chat {
         out.truncate(h);
         out
     }
+}
+fn clip(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for g in text.graphemes(true) {
+        if used + g.width() >= width {
+            break;
+        }
+        used += g.width();
+        out.push_str(g)
+    }
+    out.push('…');
+    out
+}
+fn live_rows(
+    a: &agents::Activity,
+    stage: &str,
+    symbol: &str,
+    elapsed: Wait,
+    (w, height): (usize, usize),
+    visible: bool,
+    running: bool,
+) -> Vec<Line> {
+    let dots = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let spin = dots[(elapsed.as_millis() / 100 % 10) as usize];
+    let label = if !running {
+        "正在取消"
+    } else if !visible {
+        "后台分析"
+    } else if a.label.is_empty() {
+        stage
+    } else {
+        a.label
+    };
+    let time = if w >= 40 {
+        format!("  {:.1}s  Ctrl+C 取消", elapsed.as_secs_f32())
+    } else if w >= 24 {
+        "  Ctrl+C 取消".into()
+    } else {
+        "  ^C".into()
+    };
+    let prefix = if w >= 65 {
+        format!(" {spin}  {symbol} · ")
+    } else {
+        format!(" {spin}  ")
+    };
+    let width = w.saturating_sub(time.width() + prefix.width());
+    let show_tool = visible && !a.tool.is_empty() && height >= 2;
+    let mut lines = vec![vec![
+        (GOLD, prefix),
+        (TEAL, clip(label, width)),
+        (DIM, time),
+    ]];
+    let count = height.saturating_sub(1 + usize::from(show_tool)).min(2);
+    if visible && count > 0 && !a.text.is_empty() {
+        let wrapped = wrap(&a.text, w.saturating_sub(4).max(1));
+        let first = wrapped.len().saturating_sub(count);
+        for (i, part) in wrapped[first..].iter().enumerate() {
+            lines.push(vec![
+                (
+                    DIM,
+                    if i == 0 && first > 0 {
+                        "  … "
+                    } else {
+                        "  │ "
+                    }
+                    .into(),
+                ),
+                (BASE, part.clone()),
+            ]);
+        }
+    }
+    if show_tool {
+        lines.push(vec![
+            (DIM, "    ↳ ".into()),
+            (
+                if a.tool.starts_with('×') { RED } else { TEAL },
+                clip(&a.tool, w.saturating_sub(6)),
+            ),
+        ])
+    }
+    lines
 }
 fn context(d: &V, sym: &str, mode: &str) -> V {
     let q = rows(&d["quotes"]["item"])
@@ -399,7 +511,22 @@ fn run(
         if team && round == 3 {
             input["opinions"] = json!(opinions);
         }
-        let _ = tx.send(Event::Line(format!("正在分析 · {}", ROLES[role].0)));
+        let description = if team && round == 3 {
+            "汇总投资、交易和量化三个角色的意见".into()
+        } else if input.get("tool_result").is_some() {
+            "已取得工具结果，等待模型结合行情作答".into()
+        } else {
+            format!(
+                "已整理 {} 根日线、{} 条快讯、{} 条历史消息",
+                rows(&input["context"]["daily_ms_ohlcv"]).len(),
+                rows(&input["context"]["news_background"]).len(),
+                rows(&input["dialog"]).len()
+            )
+        };
+        let _ = tx.send(Event::Stage(
+            format!("{} · 第 {} 轮", ROLES[role].0, round + 1),
+            description,
+        ));
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -417,7 +544,9 @@ fn run(
             return;
         }
         let began = Instant::now();
-        let reply = match route.ask(&prompt, &cancel, &mut session) {
+        let reply = match route.ask(&prompt, &cancel, &mut session, |a| {
+            let _ = tx.send(Event::Progress(a));
+        }) {
             Ok(r) => r,
             Err(e) => provider::Reply::from_error(&e.to_string()),
         };
@@ -447,10 +576,15 @@ fn run(
         }
         let tool = reply.answer.trim();
         if round == 0 && matches!(tool, "/quant" | "/history") {
-            let _ = tx.send(Event::Line(if tool == "/history" {
-                "正在查看历史行情".into()
+            let action = if tool == "/history" {
+                "历史行情"
             } else {
-                "正在查看策略表现".into()
+                "策略表现"
+            };
+            let _ = tx.send(Event::Progress(agents::Activity {
+                label: "正在核对数据",
+                tool: format!("Fins · {action}"),
+                ..Default::default()
             }));
             let sym = input["context"]["symbol"]
                 .as_str()
@@ -474,6 +608,15 @@ fn run(
             } else {
                 "笔配对"
             };
+            let _ = tx.send(Event::Progress(agents::Activity {
+                label: "正在核对数据",
+                tool: if n > 0 {
+                    format!("✓ Fins · {action} · {n} {unit}")
+                } else {
+                    format!("✓ Fins · {action} · 暂无记录")
+                },
+                ..Default::default()
+            }));
             let _ = tx.send(Event::Line(if input["tool_result"].is_null() {
                 "! 暂无可用的历史记录".into()
             } else {
@@ -784,6 +927,8 @@ impl App {
                     let (tx, rx) = mpsc::channel();
                     let flag = Arc::new(AtomicBool::new(false));
                     let cancel = flag.clone();
+                    ch.description =
+                        format!("{} · 已准备独立摘要，不带入单股聊天历史", preview.label);
                     ch.stage = if preview.label == "多日研究复核" {
                         "正在检查样本和成本"
                     } else if preview.codes.len() == 1 {
@@ -1045,6 +1190,13 @@ impl App {
                     let tool = question[1..].to_string();
                     let symbol = sym.clone();
                     room.extra[&tool] = V::Null;
+                    ch.description = format!("向同花顺查询 {sym}，等待数据返回");
+                    ch.activity.tool = if tool == "quote" {
+                        "同花顺 · 查询个股行情"
+                    } else {
+                        "同花顺 · 查询估值"
+                    }
+                    .into();
                     room.push(format!(
                         "╭─ 正在向同花顺查询 {sym} 的{}",
                         if tool == "quote" { "行情" } else { "估值" }
@@ -1162,6 +1314,63 @@ impl App {
 mod session_tests {
     use super::*;
 
+    #[test]
+    fn progress_shows_two_latest_lines_and_one_tool_without_history() {
+        let mut chat = Chat::default();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sym = "300188.SZ".to_owned();
+        chat.rooms.insert(sym.clone(), Room::default());
+        chat.active = Some(sym.clone());
+        chat.job = Some((sym.clone(), rx, stop.clone()));
+        let progress = agents::Activity {
+            label: "推理摘要",
+            text: format!("OLD{}最后一句", "中文📈".repeat(100)),
+            tool: "正在调用 · 历史行情".into(),
+        };
+        tx.send(Event::Progress(progress.clone())).unwrap();
+        chat.poll();
+        let content = |lines: Vec<Line>| {
+            lines
+                .into_iter()
+                .flatten()
+                .map(|(_, s)| s)
+                .collect::<String>()
+        };
+        let visible = content(chat.frame(72, 22));
+        assert!(
+            visible.contains("最后一句")
+                && visible.contains("历史行情")
+                && !visible.contains("OLD")
+        );
+        for w in [16, 24, 40, 65, 72, 124] {
+            let lines = live_rows(
+                &progress,
+                "",
+                "300188.SZ",
+                Wait::from_secs(99),
+                (w, 6),
+                true,
+                true,
+            );
+            assert_eq!(lines.len(), 4);
+            for row in &lines {
+                assert!(row.iter().map(|(_, s)| s.width()).sum::<usize>() <= w);
+            }
+            assert!(lines[3][1].1.contains("正在"));
+        }
+        assert!(chat.rooms[&sym].lines.is_empty());
+        chat.active = Some("600519.SH".into());
+        chat.rooms.insert("600519.SH".into(), Room::default());
+        assert!(!content(chat.frame(72, 22)).contains("最后一句"));
+        chat.active = Some(sym);
+        stop.store(true, Ordering::Relaxed);
+        let cancelled = content(chat.frame(72, 22));
+        assert!(cancelled.contains("正在取消") && !cancelled.contains("历史行情"));
+        drop(tx);
+        chat.poll();
+        assert!(chat.activity.text.is_empty());
+    }
     #[test]
     fn dismissing_or_expiring_a_replay_discards_the_prompt() {
         let mut app = App::default();
