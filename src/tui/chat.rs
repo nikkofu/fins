@@ -725,6 +725,15 @@ fn run(
     }
 }
 impl App {
+    pub(super) fn suggest_team(&mut self) {
+        self.open_chat();
+        if let Some(sym) = self.conversation.active.clone()
+            && let Some(room) = self.conversation.rooms.get_mut(&sym)
+            && room.input.empty()
+        {
+            room.input.insert("/team 请启动量价辩论 Team。先审计数据时间、成交量、换手和量价关系，再让多头与空头互相反驳，最后给出条件化的 T+1 持有、观察或退出计划，列出证据、失效条件和不可判断之处。");
+        }
+    }
     pub(super) fn suggest_study(&mut self) {
         self.open_chat();
         let ch = &mut self.conversation;
@@ -1367,7 +1376,7 @@ impl App {
                         return;
                     }
                     "/help" => {
-                        room.push("/acp 服务与模型 · /level 深度 · /data 资料 · /refresh 补齐 · /compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · /role 角色 · /model 轮换 · /team 问题（4 次） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
+                        room.push("/acp 服务与模型 · /level 深度 · /data 资料 · /refresh 补齐 · /compare 多股对比 · /compare-flow 含资金 · /send 确认 · /watch 自选 · /tools 展开工具 · /pin 备注 · /unpin · /stock 代码 · /session /reset · /role 角色 · /model 轮换 · /team 问题（4 轮量价会审） · /save /resume · /context · /history · /quant · /quote · /valuation · /clear · Ctrl+C 取消 · Esc 收起".into());
                         return;
                     }
                     "/quant" => {

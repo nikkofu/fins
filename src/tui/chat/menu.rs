@@ -123,7 +123,10 @@ impl Menu {
                     ("历史日线", "最近 90 根"),
                     ("策略表现", "查看历史验证"),
                     ("多股对比", "填入股票代码，先预览"),
-                    ("多角色会审", "编辑问题后发送，最多调用四次"),
+                    (
+                        "量价辩论 Team",
+                        "数据审计、多空反方、交易风控和 Chief，当前四轮",
+                    ),
                     ("查看 AI 资料", "核对当前股票上下文"),
                 ] {
                     items.push((title.into(), desc.into(), false))
@@ -263,7 +266,9 @@ impl Menu {
                     Page::Stocks => Action::Stock(self.codes[i].clone()),
                     Page::Research => match i {
                         6 => Action::Draft("/compare "),
-                        7 => Action::Draft("/team "),
+                        7 => Action::Draft(
+                            "/team 请启动量价辩论 Team。先审计数据时间、成交量、换手和量价关系，再让多头与空头互相反驳，最后给出条件化的 T+1 持有、观察或退出计划，列出证据、失效条件和不可判断之处。",
+                        ),
                         _ => Action::Command(
                             [
                                 "/data",

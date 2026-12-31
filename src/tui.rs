@@ -773,11 +773,15 @@ pub fn launch(mode: &str) -> Result<()> {
         }
         if !app.help
             && app.tab == 0
-            && k.code == Key::Char('g')
+            && matches!(k.code, Key::Char('g' | 'G'))
             && !app.offline
             && app.demo_time.is_none()
         {
-            app.suggest_analysis();
+            if k.code == Key::Char('G') {
+                app.suggest_team();
+            } else {
+                app.suggest_analysis();
+            }
             continue;
         }
         if !app.help && matches!(k.code, Key::Char('@') | Key::F(2)) {
