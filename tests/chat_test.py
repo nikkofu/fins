@@ -147,7 +147,7 @@ print('{"tool":"get_a_share_prices_snapshot","symbol":"300188.SZ","checked":"moc
                 see(b"/pin\r","本股备注  testnote")
                 see(b"third\r","RESUMED_OK")
                 see(b"/reset\r","下次会从新对话开始")
-                see(b"/team test\r","第 4 次分析")
+                see(b"/team test\r","第 6 次分析")
                 see(b"\x1b","q 退出")
                 see(b"j\r","日 K")
                 see(b"@","FINS  /  000002.SZ")
