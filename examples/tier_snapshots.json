@@ -1,0 +1,15 @@
+{
+  "source": "synthetic-example",
+  "snapshots": [
+    {
+      "thscode": "601398.SH",
+      "data": {
+        "timestamp": 1704161100000,
+        "super_large": {"inflow_amount": 600.05, "outflow_amount": 100.05, "net_amount": 500},
+        "large": {"inflow_amount": 0, "outflow_amount": 200, "net_amount": -200},
+        "medium": {"inflow_amount": null, "outflow_amount": null, "net_amount": null},
+        "small": {"inflow_amount": 100, "outflow_amount": 100, "net_amount": 0}
+      }
+    }
+  ]
+}

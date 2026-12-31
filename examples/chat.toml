@@ -1,0 +1,25 @@
+[news]
+enabled = true
+provider = "opencode"
+model = "opencode/deepseek-v4.1-flash-free"
+thinking = "max"
+ttl = 300
+timeout = 60
+reserve_tokens = 16000
+error_cooldown = { auth = 14400, quota = 21600 }
+
+[market]
+enabled = true
+provider = "codex"
+model = ""
+thinking = "low"
+timeout = 120
+ttl = 60
+
+[sentiment]
+enabled = true
+provider = "agy"
+model = ""
+thinking = "low"
+timeout = 90
+ttl = 60

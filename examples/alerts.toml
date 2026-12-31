@@ -1,0 +1,11 @@
+# 复制到项目根目录 alerts.toml 后修改。幅度单位为百分比。
+move_pct = 1.0
+volume_ratio = 2.0
+drawdown_pct = 2.0
+cooldown_seconds = 300
+stream = false
+
+# 示例价位，请换成自己的股票和价位
+# [levels."600000.SH"]
+# above = 12.30
+# below = 10.10
