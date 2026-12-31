@@ -294,7 +294,13 @@ impl Chat {
             let room_for_status = h.saturating_sub(out.len() + input.len() + 2).max(1);
             let mut activity = self.activity.clone();
             if activity.text.is_empty() {
-                activity.text = self.description.clone();
+                activity.text = match activity.label {
+                    "Codex 已接收，等待回复" | "正在推理" => {
+                        "等待模型返回公开摘要、工具调用或正文".into()
+                    }
+                    "" => self.description.clone(),
+                    _ => String::new(),
+                };
             }
             live_rows(
                 &activity,

@@ -53,8 +53,8 @@ fn tool_name(name: &str) -> &'static str {
         "quant" => "策略表现",
         "quote" | "get_a_share_prices_snapshot" => "个股行情",
         "valuation" | "get_a_share_valuations_snapshot" => "估值",
-        "web_search" | "websearch" | "search_web" => "网页搜索",
-        "shell" | "command_execution" | "bash" | "run_command" => "终端命令",
+        "webSearch" | "web_search" | "websearch" | "search_web" => "网页搜索",
+        "commandExecution" | "shell" | "command_execution" | "bash" | "run_command" => "终端命令",
         "read" | "read_file" | "view_file" => "读取文件",
         "grep" | "glob" | "search" => "搜索资料",
         "todowrite" | "todo_list" => "更新计划",
@@ -139,6 +139,13 @@ impl Tail {
                 _ => (),
             },
             "opencode" => match s("/type") {
+                "service_connecting" => self.state.label = "正在连接 Codex",
+                "service_connected" => self.state.label = "正在准备会话",
+                "thread_ready" => self.state.label = "正在发送问题",
+                "turn_accepted" if self.state.label == "正在发送问题" => {
+                    self.state.label = "Codex 已接收，等待回复"
+                }
+                "commentary_delta" => self.message("工作进度", s("/part/text"), true),
                 "response_delta" => self.message("正在回答", s("/part/text"), true),
                 "summary_delta" => self.message("推理摘要", s("/part/text"), true),
                 "step_start" => self.state.label = "模型已开始处理",

@@ -29,6 +29,7 @@ class Client:
         self.turn=None
         self.usage=None
         self.text=False
+        self.commentary=set()
 
     def send(self, **obj):
         if self.name!="codex":
@@ -74,14 +75,24 @@ class Client:
             if args.get("threadId")!=self.sid or self.turn and args.get("turnId",self.turn)!=self.turn:
                 return
             if method=="item/agentMessage/delta":
-                self.answer(args["delta"])
+                if args.get("itemId") in self.commentary:
+                    emit("commentary_delta",text=args["delta"])
+                else:
+                    self.answer(args["delta"])
             elif method=="item/reasoning/summaryTextDelta":
                 emit("summary_delta",text=args["delta"])
             elif method=="thread/tokenUsage/updated":
                 self.usage=args["tokenUsage"].get("last")
             elif method in ("item/started","item/completed"):
                 item=args["item"]
-                if item["type"] in ("commandExecution","mcpToolCall","webSearch"):
+                if method=="item/started" and item["type"]=="reasoning":
+                    emit("reasoning")
+                elif item["type"]=="agentMessage" and item.get("phase")=="commentary":
+                    if method=="item/started":
+                        self.commentary.add(item["id"])
+                    else:
+                        self.commentary.discard(item["id"])
+                elif item["type"] in ("commandExecution","mcpToolCall","webSearch","dynamicToolCall"):
                     self.tool(item.get("id"),item.get("tool",item["type"]),item.get("status"))
             elif method=="turn/completed":
                 if self.turn and args["turn"]["id"]!=self.turn:
@@ -155,7 +166,12 @@ class Client:
             raise ValueError()
 
     def run(self,model,level,old,prompt):
+        chat=self.name=="codex" and "?" not in (model,level)
+        if chat:
+            emit("service_connecting")
         models=self.initialize(old)
+        if chat:
+            emit("service_connected")
         if model=="?":
             print(json.dumps(list(models)))
             return
@@ -180,7 +196,9 @@ class Client:
             if old and self.sid!=old:
                 raise ValueError()
             self.active=True
-            self.turn=self.request("turn/start",threadId=self.sid,input=[{"type":"text","text":prompt}],model=model,effort=level or None)["turn"]["id"]
+            emit("thread_ready")
+            self.turn=self.request("turn/start",summary="auto",threadId=self.sid,input=[{"type":"text","text":prompt}],model=model,effort=level or None)["turn"]["id"]
+            emit("turn_accepted")
             while not self.update(self.receive()):
                 pass
         else:

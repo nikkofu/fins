@@ -29,8 +29,13 @@ for line in sys.stdin:
   assert args["sandbox"]=="read-only"
   result={"thread":{"id":sid}}
  elif m=="turn/start":
-  assert args["effort"]=="high"
+  assert args["effort"]=="high" and args["summary"]=="auto"
   send(id=i,result={"turn":{"id":"run"}})
+  event("item/started",threadId=sid,turnId="run",item=dict(type="reasoning"))
+  event("item/reasoning/textDelta",threadId=sid,turnId="run",delta="PRIVATE")
+  event("item/reasoning/summaryTextDelta",threadId=sid,turnId="run",delta="summary")
+  event("item/started",threadId=sid,turnId="run",item=dict(type="agentMessage",phase="commentary",id="c"))
+  event("item/agentMessage/delta",threadId=sid,turnId="run",itemId="c",delta="checking")
   for chunk in ["hello ","world"]:
    event("item/agentMessage/delta",threadId=sid,turnId="run",delta=chunk)
   event("turn/completed",threadId=sid,turn={"id":"run","status":"completed"})
@@ -74,3 +79,9 @@ class Service(unittest.TestCase):
                     self.assertNotIn(b'PRIVATE',output.stdout)
                     events=list(map(json.loads,output.stdout.splitlines()))
                     self.assertEqual("".join(v["part"]["text"] for v in events if v["type"]=="response_delta"),"hello world")
+                    if name=="codex":
+                        self.assertEqual([v["type"] for v in events[:7]],[
+                            "service_connecting","service_connected","thread_ready",
+                            "turn_accepted","reasoning","summary_delta","commentary_delta"])
+                        self.assertEqual(events[5]["part"]["text"],"summary")
+                        self.assertEqual(events[6]["part"]["text"],"checking")
