@@ -36,7 +36,7 @@ pub(super) struct Detail {
     pub open: bool,
     symbol: String,
     day: String,
-    kind: usize,
+    pub(super) kind: usize,
     scroll: usize,
     cache: [Option<(Reply, Instant)>; 6],
     pending: Option<(usize, mpsc::Receiver<Reply>)>,
@@ -253,6 +253,7 @@ impl App {
             if symbol != &self.tdx.symbol {
                 self.tdx = Detail {
                     symbol: symbol.clone(),
+                    kind: self.tdx.kind,
                     enabled: true,
                     ..Default::default()
                 };
@@ -261,7 +262,6 @@ impl App {
                 self.tdx.kind = 5;
                 self.tdx.scroll = 0;
             } else {
-                self.tdx.kind = 0;
                 self.tdx.scroll = 0;
             }
             self.tdx.open = true;

@@ -18,6 +18,7 @@ impl App {
         self.expanded = false;
         self.index = 0;
         self.scroll = 0;
+        self.weekly = self.week.is_none();
         if self.week.take().is_none() {
             self.reload_week()
         } else {

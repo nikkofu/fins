@@ -34,7 +34,7 @@ fn groups(data: &V, pool: &[String]) -> Groups {
 #[derive(Default)]
 pub(super) struct Sectors {
     pub open: bool,
-    concept: bool,
+    pub(super) concept: bool,
     index: usize,
     pool: Vec<String>,
     data: Groups,

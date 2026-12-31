@@ -24,6 +24,7 @@ pub(crate) use history::active_window;
 mod layout;
 mod overview;
 mod pages;
+mod preferences;
 mod profile;
 mod radar;
 mod sectors;
@@ -303,6 +304,9 @@ struct App {
     offline: bool,
     demo_time: Option<Time>,
     expanded: bool,
+    expansions: [bool; 9],
+    weekly: bool,
+    preference_error: bool,
     query: String,
     editing: bool,
     coverage: Vec<String>,
@@ -458,7 +462,7 @@ impl App {
 }
 impl App {
     fn jump(&mut self, tab: usize) {
-        self.depth = false;
+        self.expansions[self.tab] = self.expanded;
         self.tab = tab;
         if tab == 0 {
             self.bridge.dirty = true;
@@ -468,11 +472,13 @@ impl App {
         self.show_brief = false;
         self.chart = None;
         self.sources = None;
-        self.focused_symbol = None;
-        self.train = false;
+
         self.query.clear();
         self.editing = false;
-        self.expanded = false;
+        self.expanded = self.expansions[tab];
+        if tab == 1 && self.weekly {
+            self.reload_week();
+        }
         self.reload_local();
         self.index = 0;
         self.scroll = 0;
@@ -487,6 +493,7 @@ pub fn launch(mode: &str) -> Result<()> {
     let mut offline = false;
     let mut fast = false;
     let mut tdx = false;
+    let mut explicit = mode == "usage";
     let mut initial = usize::from(mode == "usage");
     for opt in env::args().skip(2) {
         if opt == "--tdx" && mode == "tui" {
@@ -508,6 +515,7 @@ pub fn launch(mode: &str) -> Result<()> {
             ]
             .contains(&opt.as_str())
         {
+            explicit = true;
             initial = [
                 "market", "usage", "agents", "news", "flows", "strategy", "health", "history",
                 "paper",
@@ -552,12 +560,14 @@ pub fn launch(mode: &str) -> Result<()> {
         window: 30,
         ..Default::default()
     };
+    app.restore_options(explicit);
     app.tdx.enabled = tdx && !offline && demo_time.is_none();
     app.fast.enabled = fast && !offline && demo_time.is_none();
     if let Some(t) = app.demo_time {
         app.install_demo(t)?;
     }
-    if weekly {
+    if weekly || app.tab == 1 && app.weekly && app.selected_day.is_none() {
+        app.weekly = true;
         app.reload_week();
     }
     let hook = std::panic::take_hook();
@@ -576,6 +586,7 @@ pub fn launch(mode: &str) -> Result<()> {
     )?;
     let mut tag = String::new();
     let mut next = Instant::now();
+    let mut before = None;
     loop {
         if !app.paused && Instant::now() >= next {
             app.refresh(&mut tag);
@@ -643,6 +654,9 @@ pub fn launch(mode: &str) -> Result<()> {
         }
         app.conversation.poll();
         app.draw()?;
+        if let Some(v) = before.take() {
+            app.save_changes(v);
+        }
         if !event::poll(
             if app.conversation.choosing()
                 || app.conversation.busy()
@@ -682,6 +696,9 @@ pub fn launch(mode: &str) -> Result<()> {
         if k.kind == KeyEventKind::Release {
             continue;
         }
+        if !app.offline && app.demo_time.is_none() {
+            before = Some(app.options());
+        }
         let adding = app.quick_add.active();
         app.quick_add.key(k.code, k.modifiers);
         if adding {
@@ -694,7 +711,16 @@ pub fn launch(mode: &str) -> Result<()> {
             continue;
         }
         if app.conversation.open() {
+            let prior = app.conversation.active_symbol().map(str::to_owned);
             app.chat_key(k.code, k.modifiers);
+            if let Some(sym) = app.conversation.active_symbol()
+                && Some(sym) != prior.as_deref()
+                && rows(&app.data["quotes"]["item"])
+                    .iter()
+                    .any(|q| q["thscode"] == sym)
+            {
+                app.focused_symbol = Some(sym.to_owned());
+            }
             continue;
         }
         if app.conversation.busy()
@@ -897,7 +923,6 @@ pub fn launch(mode: &str) -> Result<()> {
                 if matches!(app.tab, 1 | 5 | 8) && !app.help {
                     app.expanded = !app.expanded;
                     if matches!(app.tab, 5 | 8) {
-                        app.train = false;
                         app.reload_local();
                         app.index = 0;
                         app.query.clear()

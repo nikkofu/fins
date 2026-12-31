@@ -3,6 +3,7 @@ mod compare;
 pub(super) mod markdown;
 mod menu;
 mod picker;
+mod preference;
 mod recall;
 use super::*;
 use std::{
@@ -128,6 +129,7 @@ pub(super) struct Chat {
     rooms: BTreeMap<String, Room>,
     role: usize,
     model: usize,
+    preferred: V,
     routes: Vec<agents::ChatRoute>,
     scroll: usize,
     caret: Option<(u16, u16)>,
@@ -150,6 +152,9 @@ impl Chat {
         if let Some(sym) = &self.active {
             self.rooms.get_mut(sym).unwrap().input.insert(text);
         }
+    }
+    pub(super) fn active_symbol(&self) -> Option<&str> {
+        self.active.as_deref()
     }
     pub(super) fn open(&self) -> bool {
         self.active.is_some()
@@ -246,7 +251,7 @@ impl Chat {
             .routes
             .get(self.model)
             .map(|r| r.0.as_str())
-            .unwrap_or("本地模式");
+            .unwrap_or_else(|| self.missing_label());
         let bound = self
             .routes
             .get(self.model)
@@ -822,6 +827,7 @@ impl App {
                 .iter()
                 .position(|r| r.0.contains("opencode/deepseek-v4.1-flash-free"))
                 .unwrap_or(0);
+            ch.restore_route();
         }
         ch.active = Some(sym.clone());
         ch.scroll = 0;
@@ -930,7 +936,11 @@ impl App {
                 ch.scroll = 0;
             }
             Key::F(3) => ch.role = (ch.role + 1) % ROLES.len(),
-            Key::F(4) => ch.model = (ch.model + 1) % ch.routes.len().max(1),
+            Key::F(4) => ch.select(if ch.model >= ch.routes.len() {
+                0
+            } else {
+                (ch.model + 1) % ch.routes.len()
+            }),
             Key::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some((_, _, flag)) = &ch.job {
                     flag.store(true, Ordering::Relaxed)
@@ -1283,7 +1293,11 @@ impl App {
                         return;
                     }
                     "/model" => {
-                        ch.model = (ch.model + 1) % ch.routes.len().max(1);
+                        ch.select(if ch.model >= ch.routes.len() {
+                            0
+                        } else {
+                            (ch.model + 1) % ch.routes.len()
+                        });
                         return;
                     }
                     "/history" => {

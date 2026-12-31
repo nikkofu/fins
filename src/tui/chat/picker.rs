@@ -250,7 +250,7 @@ impl Chat {
                     if value == "默认" { "" } else { &value },
                 );
                 let label = route.0.clone();
-                self.model = self
+                let index = self
                     .routes
                     .iter()
                     .position(|r| r.selected() == route.selected())
@@ -258,9 +258,7 @@ impl Chat {
                         self.routes.push(route);
                         self.routes.len() - 1
                     });
-                for room in self.rooms.values_mut() {
-                    room.preview = None;
-                }
+                self.select(index);
                 if let Some(room) = self.active.as_ref().and_then(|s| self.rooms.get_mut(s)) {
                     room.push(format!("已选择 {label}"));
                 }
@@ -274,14 +272,22 @@ impl Chat {
             return;
         }
         let mut p = Picker::new();
-        let (service, model, depth) = self.routes[self.model].selected();
+        let (service, model, depth) = self
+            .routes
+            .get(self.model)
+            .map(|r| r.selected())
+            .unwrap_or_default();
         p.current = [service.into(), model.into(), depth.into()];
         p.index = SERVICES
             .iter()
             .position(|(name, _)| *name == service)
             .unwrap_or(0);
         if level {
-            let (service, model, _) = self.routes[self.model].selected();
+            let (service, model, _) = self
+                .routes
+                .get(self.model)
+                .map(|r| r.selected())
+                .unwrap_or_default();
             if !model.is_empty() && !service.is_empty() {
                 p.service = service.into();
                 p.model = model.into();

@@ -85,3 +85,54 @@ class Service(unittest.TestCase):
                             "turn_accepted","reasoning","summary_delta","commentary_delta"])
                         self.assertEqual(events[5]["part"]["text"],"summary")
                         self.assertEqual(events[6]["part"]["text"],"checking")
+
+    def test_preference_restart(self):
+        import datetime, fcntl, pty, select, shutil, struct, termios, time
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"state").mkdir()
+            (root/"scripts").mkdir()
+            shutil.copyfile(ROOT/"scripts/chat_service.py",root/"scripts/chat_service.py")
+            shutil.copyfile(ROOT/"examples/chat.toml",root/"chat.toml")
+            shutil.copyfile(ROOT/"fins.example.toml",root/"fins.toml")
+            day=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+            (root/"state"/(day.strftime("%Y%m%d")+".json")).write_text(json.dumps(dict(
+                captured=day.isoformat(),inputs=dict(quotes=dict(item=[dict(thscode="601398.SH",last_price=7)])))))
+            cli=root/"codex"
+            cli.write_text(MOCK)
+            cli.chmod(0o700)
+            prefs=root/"state/tui-preferences.json"
+            def launch(steps):
+                master,slave=pty.openpty()
+                fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",30,142,0,0))
+                proc=subprocess.Popen([ROOT/"target/release/fins","tui"],cwd=root,
+                    env={"PATH":str(root)+os.pathsep+os.environ["PATH"],"TERM":"xterm-256color"},
+                    stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
+                try:
+                    for key,text in steps:
+                        if key:os.write(master,key)
+                        buf=b""
+                        end=time.monotonic()+7
+                        while time.monotonic()<end:
+                            if select.select([master],[],[],.1)[0]:
+                                buf+=os.read(master,65536)
+                                if text.encode() in buf:break
+                        else:self.fail(text)
+                finally:
+                    proc.kill()
+                    proc.wait()
+                    os.close(master)
+                    os.close(slave)
+            home=[(b"","q 退出")]
+            launch(home+[(b"@","问问"),(b"\r","对话菜单"),(b"\r","选择 AI 服务"),
+                (b"\x1b[B"*2+b"\r","alt"),(b"alt\r","high"),(b"high\r","已选择"),
+                (b"/role\r","投资研究"),(b"\t","对话菜单"),(b"\r","选择 AI 服务"),(b"\x1b","问问")])
+            saved=json.loads(prefs.read_text())
+            self.assertEqual(saved["role"],"投资研究")
+            self.assertEqual(saved["chat"],dict(service="codex",provider="codex",model="alt",level="high",preset=None))
+            self.assertEqual(prefs.stat().st_mode & 0o777,0o600)
+            cli.unlink()
+            launch(home+[(b"@","Codex 原生服务 · alt · high"),(b"/model\r","market · codex"),(b"\t","对话菜单")])
+            launch(home+[(b"@","market · codex")])
+            (root/"chat.toml").write_text((root/"chat.toml").read_text().replace('thinking = "low"','thinking = "high"'))
+            launch(home+[(b"@","上次的模型配置不可用"),(b"\t","对话菜单")])

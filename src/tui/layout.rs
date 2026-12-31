@@ -431,6 +431,14 @@ impl App {
         } else {
             self.frame(size.0, size.1)
         };
+        if self.preference_error
+            && let Some(row) = frame.last_mut()
+        {
+            *row = vec![(
+                GOLD,
+                " 无法读写本机偏好设置，请检查 state/tui-preferences.json".into(),
+            )];
+        }
         let add_cursor = self.quick_add.render(&mut frame, w);
         let mut buf = Vec::new();
         if size != self.size {

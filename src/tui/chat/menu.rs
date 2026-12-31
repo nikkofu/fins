@@ -51,7 +51,9 @@ impl Menu {
         match self.page {
             Page::Main => {
                 let active = c.routes.get(c.model);
-                let current = active.map(|r| r.0.as_str()).unwrap_or("本地模式");
+                let current = active
+                    .map(|r| r.0.as_str())
+                    .unwrap_or_else(|| c.missing_label());
                 let level = active
                     .map(|r| r.selected().2)
                     .filter(|s| !s.is_empty())
@@ -245,7 +247,7 @@ impl Menu {
                                 ),
                                 4 => (Page::Research, 0),
                                 6 => (Page::Session, 0),
-                                _ => (Page::Routes, c.model),
+                                _ => (Page::Routes, c.model.min(c.routes.len().saturating_sub(1))),
                             };
                             Action::Nothing
                         }
@@ -255,10 +257,7 @@ impl Menu {
                         Action::Close
                     }
                     Page::Routes => {
-                        c.model = i;
-                        for r in c.rooms.values_mut() {
-                            r.preview = None
-                        }
+                        c.select(i);
                         Action::Close
                     }
                     Page::Stocks => Action::Stock(self.codes[i].clone()),

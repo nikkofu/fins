@@ -97,7 +97,7 @@ fn indicators(bars: &[Candle]) -> String {
     }
     out
 }
-const PANELS: [&str; 5] = ["关闭", "MACD", "KDJ9", "RSI14", "ATR14"];
+pub(super) const PANELS: [&str; 5] = ["关闭", "MACD", "KDJ9", "RSI14", "ATR14"];
 const LABELS: [&str; 12] = [
     "MA5", "MA20", "EMA12", "EMA26", "BOLL↑", "BOLL↓", "DIF", "DEA", "柱", "RSI14", "ATR14", "",
 ];

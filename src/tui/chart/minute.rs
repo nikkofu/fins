@@ -1,7 +1,7 @@
 //! Intraday inspection is read-only and never writes the daily strategy series.
 use super::*;
 use std::{collections::BTreeMap, sync::mpsc};
-const PERIODS: [usize; 7] = [0, 1, 5, 15, 30, 60, 240];
+pub(in crate::tui) const PERIODS: [usize; 7] = [0, 1, 5, 15, 30, 60, 240];
 #[derive(Clone, Copy)]
 pub(super) struct Point {
     pub(super) end: usize,
@@ -228,7 +228,7 @@ fn load(symbol: &str, kind: usize, t: Time) -> Reply {
 pub(in crate::tui) struct View {
     symbol: String,
     day: String,
-    period: usize,
+    pub(in crate::tui) period: usize,
     tdx: bool,
     pub(in crate::tui) review: bool,
     pin: Option<usize>,
@@ -262,7 +262,11 @@ impl View {
         self.period != 240
     }
     pub(super) fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            period: self.period,
+            review: self.review,
+            ..Default::default()
+        };
     }
     pub(super) fn cycle(&mut self, reverse: bool) {
         let at = PERIODS.iter().position(|n| *n == self.period).unwrap_or(6);
@@ -315,6 +319,7 @@ impl View {
                 tdx,
                 day: date(t),
                 period: self.period,
+                review: self.review,
                 ..Self::default()
             };
         }
